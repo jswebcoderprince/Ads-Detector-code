@@ -1,0 +1,20 @@
+# Environment / secrets
+.env
+config.local.yaml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Application data
+data/
+*.db
+*.db-journal
+
+# OS
+.DS_Store

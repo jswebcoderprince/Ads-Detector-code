@@ -1,0 +1,26 @@
+[project]
+name = "ads-detector"
+version = "0.1.0"
+description = "Website intelligence platform for detecting advertising, tracking, and analytics technologies."
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "PyYAML>=6.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "black>=24.0",
+    "ruff>=0.5",
+]
+
+[tool.black]
+line-length = 100
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

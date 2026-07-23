@@ -1,0 +1,172 @@
+"""Centralized application configuration.
+
+Loads configuration in order of precedence (highest to lowest), per
+docs/CONFIGURATION.md:
+
+    1. Environment variables
+    2. Local .env file (developer overrides, not committed)
+    3. config.default.yaml (checked-in defaults)
+
+All other modules must read settings through the ``Config`` object returned
+by :func:`load_config`, rather than reading environment variables directly.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+from dotenv import dotenv_values
+
+
+class ConfigError(Exception):
+    """Raised when required configuration is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class Config:
+    """Immutable, centralized application configuration."""
+
+    app_env: str
+    app_log_level: str
+
+    database_path: str
+    database_backup_dir: str
+
+    scanner_max_concurrent_scans: int
+    scanner_timeout_seconds: int
+    scanner_max_redirects: int
+    scanner_user_agent: str
+
+    detection_ruleset_path: str
+
+    csv_max_file_size_mb: int
+    csv_max_rows: int
+
+    export_max_rows: int
+    export_output_dir: str
+
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    def redacted(self) -> dict[str, Any]:
+        """Return a dict of non-secret values, safe to display for debugging."""
+        return {
+            "app_env": self.app_env,
+            "app_log_level": self.app_log_level,
+            "database_path": self.database_path,
+            "scanner_max_concurrent_scans": self.scanner_max_concurrent_scans,
+            "scanner_timeout_seconds": self.scanner_timeout_seconds,
+            "scanner_max_redirects": self.scanner_max_redirects,
+            "csv_max_file_size_mb": self.csv_max_file_size_mb,
+            "csv_max_rows": self.csv_max_rows,
+            "export_max_rows": self.export_max_rows,
+        }
+
+
+_REQUIRED_KEYS = (
+    "APP_ENV",
+    "APP_LOG_LEVEL",
+    "DATABASE_PATH",
+    "DATABASE_BACKUP_DIR",
+    "SCANNER_MAX_CONCURRENT_SCANS",
+    "SCANNER_TIMEOUT_SECONDS",
+    "SCANNER_MAX_REDIRECTS",
+    "SCANNER_USER_AGENT",
+    "DETECTION_RULESET_PATH",
+    "CSV_MAX_FILE_SIZE_MB",
+    "CSV_MAX_ROWS",
+    "EXPORT_MAX_ROWS",
+    "EXPORT_OUTPUT_DIR",
+)
+
+_INT_KEYS = (
+    "SCANNER_MAX_CONCURRENT_SCANS",
+    "SCANNER_TIMEOUT_SECONDS",
+    "SCANNER_MAX_REDIRECTS",
+    "CSV_MAX_FILE_SIZE_MB",
+    "CSV_MAX_ROWS",
+    "EXPORT_MAX_ROWS",
+)
+
+
+def _load_default_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        data = yaml.safe_load(handle) or {}
+    # Flatten nothing; default file is expected to use flat UPPER_SNAKE_CASE keys.
+    return {str(k).upper(): v for k, v in data.items()}
+
+
+def _load_dotenv(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    return {k.upper(): v for k, v in dotenv_values(path).items() if v is not None}
+
+
+def _load_environment_variables(keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: os.environ[key] for key in keys if key in os.environ}
+
+
+def _coerce_int(key: str, value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(
+            f"Configuration key '{key}' must be an integer, got: {value!r}"
+        ) from exc
+
+
+def load_config(
+    default_path: str | Path = "config.default.yaml",
+    env_path: str | Path = ".env",
+) -> Config:
+    """Load and validate application configuration.
+
+    Precedence (highest wins): environment variables > .env file >
+    config.default.yaml.
+
+    Raises:
+        ConfigError: if a required key is missing after all layers are
+            merged, or a value fails type coercion.
+    """
+    merged: dict[str, Any] = {}
+    merged.update(_load_default_yaml(Path(default_path)))
+    merged.update(_load_dotenv(Path(env_path)))
+    merged.update(_load_environment_variables(_REQUIRED_KEYS))
+
+    missing = [key for key in _REQUIRED_KEYS if key not in merged or merged[key] in (None, "")]
+    if missing:
+        raise ConfigError(
+            "Missing required configuration keys: " + ", ".join(sorted(missing))
+        )
+
+    for key in _INT_KEYS:
+        merged[key] = _coerce_int(key, merged[key])
+
+    if merged["SCANNER_MAX_CONCURRENT_SCANS"] <= 0:
+        raise ConfigError("SCANNER_MAX_CONCURRENT_SCANS must be a positive integer")
+    if merged["SCANNER_TIMEOUT_SECONDS"] <= 0:
+        raise ConfigError("SCANNER_TIMEOUT_SECONDS must be a positive integer")
+    if merged["CSV_MAX_FILE_SIZE_MB"] <= 0:
+        raise ConfigError("CSV_MAX_FILE_SIZE_MB must be a positive integer")
+
+    return Config(
+        app_env=str(merged["APP_ENV"]),
+        app_log_level=str(merged["APP_LOG_LEVEL"]).upper(),
+        database_path=str(merged["DATABASE_PATH"]),
+        database_backup_dir=str(merged["DATABASE_BACKUP_DIR"]),
+        scanner_max_concurrent_scans=merged["SCANNER_MAX_CONCURRENT_SCANS"],
+        scanner_timeout_seconds=merged["SCANNER_TIMEOUT_SECONDS"],
+        scanner_max_redirects=merged["SCANNER_MAX_REDIRECTS"],
+        scanner_user_agent=str(merged["SCANNER_USER_AGENT"]),
+        detection_ruleset_path=str(merged["DETECTION_RULESET_PATH"]),
+        csv_max_file_size_mb=merged["CSV_MAX_FILE_SIZE_MB"],
+        csv_max_rows=merged["CSV_MAX_ROWS"],
+        export_max_rows=merged["EXPORT_MAX_ROWS"],
+        export_output_dir=str(merged["EXPORT_OUTPUT_DIR"]),
+        raw=merged,
+    )

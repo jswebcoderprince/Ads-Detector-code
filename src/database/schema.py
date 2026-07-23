@@ -1,0 +1,166 @@
+"""SQLite schema definitions for Ads Detector.
+
+Table structures follow docs/DATABASE_DESIGN.md exactly (Section 7, "Table
+Structures"). Foreign keys and indexes follow Sections 8-10 of that document.
+
+Two additions beyond the literal column lists in DATABASE_DESIGN.md:
+  - Indexes on foreign key columns (scan_queue.scan_id, scan_queue.website_id,
+    scan_results.website_id, scan_results.scan_id, detections.website_id,
+    notes.website_id, website_tags.website_id, website_tags.tag_id). SQLite
+    does not auto-index foreign keys, and DATABASE_DESIGN.md Section 14
+    ("Performance Requirements") requires supporting 100,000+ websites with
+    proper indexing -- these are a direct, low-risk consequence of that
+    requirement rather than a schema deviation.
+  - `PRAGMA foreign_keys = ON` is required at connection time (see
+    connection.py) because SQLite does not enforce foreign keys by default.
+"""
+
+from __future__ import annotations
+
+# Order matters: tables are created in dependency order so foreign key
+# references always point at an already-created table.
+SCHEMA_STATEMENTS: list[str] = [
+    """
+    CREATE TABLE IF NOT EXISTS scan_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scan_name TEXT NOT NULL,
+        total_domains INTEGER NOT NULL DEFAULT 0,
+        completed_domains INTEGER NOT NULL DEFAULT 0,
+        failed_domains INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        completed_at DATETIME
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS websites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        domain TEXT NOT NULL UNIQUE,
+        url TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS scan_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scan_id INTEGER NOT NULL,
+        website_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        started_at DATETIME,
+        completed_at DATETIME,
+        FOREIGN KEY (scan_id) REFERENCES scan_sessions (id),
+        FOREIGN KEY (website_id) REFERENCES websites (id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS scan_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        website_id INTEGER NOT NULL,
+        scan_id INTEGER NOT NULL,
+        ads_detected BOOLEAN NOT NULL DEFAULT 0,
+        confidence_score INTEGER,
+        prospect_score INTEGER,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (website_id) REFERENCES websites (id),
+        FOREIGN KEY (scan_id) REFERENCES scan_sessions (id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS detections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        website_id INTEGER NOT NULL,
+        platform TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (website_id) REFERENCES websites (id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        website_id INTEGER NOT NULL,
+        note_text TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME,
+        FOREIGN KEY (website_id) REFERENCES websites (id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tag_name TEXT NOT NULL UNIQUE,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS website_tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        website_id INTEGER NOT NULL,
+        tag_id INTEGER NOT NULL,
+        FOREIGN KEY (website_id) REFERENCES websites (id),
+        FOREIGN KEY (tag_id) REFERENCES tags (id),
+        UNIQUE (website_id, tag_id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS exports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_name TEXT NOT NULL,
+        export_type TEXT NOT NULL,
+        record_count INTEGER NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        type TEXT NOT NULL,
+        is_read BOOLEAN NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS settings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        setting_name TEXT NOT NULL UNIQUE,
+        setting_value TEXT,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+]
+
+# Indexes per DATABASE_DESIGN.md Section 8, plus FK-support indexes noted
+# in the module docstring above.
+INDEX_STATEMENTS: list[str] = [
+    "CREATE INDEX IF NOT EXISTS idx_websites_domain ON websites (domain);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_results_confidence_score "
+    "ON scan_results (confidence_score);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_results_ads_detected "
+    "ON scan_results (ads_detected);",
+    "CREATE INDEX IF NOT EXISTS idx_detections_platform ON detections (platform);",
+    "CREATE INDEX IF NOT EXISTS idx_tags_tag_name ON tags (tag_name);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_queue_scan_id ON scan_queue (scan_id);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_queue_website_id ON scan_queue (website_id);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_results_website_id ON scan_results (website_id);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_results_scan_id ON scan_results (scan_id);",
+    "CREATE INDEX IF NOT EXISTS idx_detections_website_id ON detections (website_id);",
+    "CREATE INDEX IF NOT EXISTS idx_notes_website_id ON notes (website_id);",
+    "CREATE INDEX IF NOT EXISTS idx_website_tags_website_id ON website_tags (website_id);",
+    "CREATE INDEX IF NOT EXISTS idx_website_tags_tag_id ON website_tags (tag_id);",
+]
+
+TABLE_NAMES: tuple[str, ...] = (
+    "scan_sessions",
+    "websites",
+    "scan_queue",
+    "scan_results",
+    "detections",
+    "notes",
+    "tags",
+    "website_tags",
+    "exports",
+    "notifications",
+    "settings",
+)
