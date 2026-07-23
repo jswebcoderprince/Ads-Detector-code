@@ -55,6 +55,35 @@ def test_website_update_and_delete(db: Database) -> None:
     assert repo.get_by_id(created.id) is None
 
 
+def test_website_search_matches_substring_case_insensitive(db: Database) -> None:
+    repo = WebsiteRepository(db)
+    repo.create(domain="roofing-pros.com")
+    repo.create(domain="MyRoofing.io")
+    repo.create(domain="plumbing.com")
+
+    domains = {w.domain for w in repo.search("roof")}
+    assert domains == {"roofing-pros.com", "MyRoofing.io"}
+
+
+def test_website_search_no_match_returns_empty(db: Database) -> None:
+    repo = WebsiteRepository(db)
+    repo.create(domain="example.com")
+    assert repo.search("nothing-here") == []
+
+
+def test_website_search_empty_term_returns_empty(db: Database) -> None:
+    repo = WebsiteRepository(db)
+    repo.create(domain="example.com")
+    assert repo.search("   ") == []
+
+
+def test_website_search_treats_wildcards_literally(db: Database) -> None:
+    repo = WebsiteRepository(db)
+    repo.create(domain="example.com")
+    # A bare '%' must not act as "match everything".
+    assert repo.search("%") == []
+
+
 # --- Scan Session ------------------------------------------------------------
 
 

@@ -11,16 +11,36 @@
   </div>
 
   {% if page_data.rows %}
+    {# Bulk actions operate on the checked rows below. The buttons hx-include
+       the filter form (so the refreshed table keeps the active filter) and the
+       selected checkboxes; only checked boxes are serialized. #}
+    <div class="bulk-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0;">
+      <span class="muted">With selected:</span>
+      <button class="btn" type="button"
+              hx-post="/fragments/results/bulk-star"
+              hx-include="#filter-form, [name='website_ids'], [name='bulk_tag']"
+              hx-target="#results-table" hx-swap="outerHTML">Star</button>
+      <input type="text" name="bulk_tag" placeholder="tag name…" style="width:140px">
+      <button class="btn" type="button"
+              hx-post="/fragments/results/bulk-tag"
+              hx-include="#filter-form, [name='website_ids'], [name='bulk_tag']"
+              hx-target="#results-table" hx-swap="outerHTML">Add tag</button>
+    </div>
+
     <table>
       <thead>
         <tr>
-          <th></th><th>Domain</th><th>Ads</th><th>Platforms</th>
+          <th></th><th></th><th>Domain</th><th>Ads</th><th>Platforms</th>
           <th>Confidence</th><th>Prospect</th>
         </tr>
       </thead>
       <tbody>
         {% for row in page_data.rows %}
           <tr>
+            <td>
+              <input type="checkbox" name="website_ids" value="{{ row.website_id }}"
+                     title="Select row">
+            </td>
             <td>
               <button class="star {{ 'on' if row.is_starred }}"
                       hx-post="/fragments/websites/{{ row.website_id }}/star"

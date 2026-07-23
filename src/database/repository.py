@@ -60,6 +60,11 @@ def _handle(operation: str, table: str, exc: sqlite3.Error) -> None:
     raise RepositoryError(f"Unable to {operation} on '{table}'. Please try again.") from exc
 
 
+def _like_escape(term: str) -> str:
+    """Escape LIKE wildcards so user input matches literally (with ESCAPE '\\')."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class WebsiteRepository:
     """CRUD operations for the ``websites`` table."""
 
@@ -106,6 +111,27 @@ class WebsiteRepository:
                 return [Website.from_row(row) for row in rows]
         except sqlite3.Error as exc:
             _handle("list websites", "websites", exc)
+
+    def search(self, term: str, limit: int = 20) -> list[Website]:
+        """Websites whose domain contains ``term`` (case-insensitive).
+
+        Used by the dashboard quick search. The term is bound as a parameter
+        (LIKE) -- never interpolated -- so it is injection-safe. An empty term
+        returns nothing rather than the whole table.
+        """
+        cleaned = term.strip()
+        if not cleaned:
+            return []
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM websites WHERE domain LIKE ? ESCAPE '\\' "
+                    "ORDER BY domain LIMIT ?",
+                    (f"%{_like_escape(cleaned)}%", limit),
+                ).fetchall()
+                return [Website.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("search websites", "websites", exc)
 
     def update(self, website_id: int, url: Optional[str]) -> Optional[Website]:
         try:

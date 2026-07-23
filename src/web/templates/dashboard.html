@@ -1,76 +1,17 @@
 {% extends "base.html" %}
-{% from "components/macros.html" import classification_badge, confidence_badge %}
 {% block title %}Dashboard — Ads Detector{% endblock %}
 {% block content %}
   <h1>Dashboard</h1>
 
-  {% if active_scan %}
-    <div class="flash ok">
-      Scan in progress: <strong>{{ active_scan.scan_name }}</strong> —
-      <a href="/scans/{{ active_scan.id }}/progress">view progress</a>
-    </div>
-  {% endif %}
-
-  <div class="cards">
-    <div class="card"><div class="value">{{ data.total_websites_scanned }}</div><div class="label">Websites scanned</div></div>
-    <div class="card"><div class="value">{{ data.total_ads_detected }}</div><div class="label">Ads detected</div></div>
-    <div class="card"><div class="value">{{ data.hot_prospects }}</div><div class="label">Hot prospects</div></div>
-    <div class="card"><div class="value">{{ data.starred_count }}</div><div class="label">Starred</div></div>
-  </div>
-
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;">
-    <div class="panel">
-      <h2>Confidence</h2>
-      {% for level, count in data.confidence_distribution.items() %}
-        <p>{{ confidence_badge(level) }} <strong>{{ count }}</strong></p>
-      {% endfor %}
-    </div>
-    <div class="panel">
-      <h2>Prospects</h2>
-      {% for cls, count in data.prospect_breakdown.items() %}
-        <p>{{ classification_badge(cls) }} <strong>{{ count }}</strong></p>
-      {% endfor %}
-    </div>
-  </div>
-
   <div class="panel">
-    <h2>Detection statistics</h2>
-    {% if data.detection_stats %}
-      <table>
-        <thead><tr><th>Platform</th><th>Websites</th></tr></thead>
-        <tbody>
-          {% for platform, count in data.detection_stats %}
-            <tr><td>{{ platform }}</td><td>{{ count }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    {% else %}
-      <p class="muted">No detections yet.</p>
-    {% endif %}
+    <h2>Quick search</h2>
+    <input type="search" name="q" placeholder="Search domains…"
+           hx-get="/fragments/dashboard/search"
+           hx-trigger="keyup changed delay:300ms, search"
+           hx-target="#search-results" hx-swap="innerHTML"
+           aria-label="Search domains">
+    <div id="search-results"></div>
   </div>
 
-  <div class="panel">
-    <h2>Recent scans</h2>
-    {% if data.recent_scans %}
-      <table>
-        <thead><tr><th>Name</th><th>Status</th><th>Completed</th><th>Failed</th><th></th></tr></thead>
-        <tbody>
-          {% for s in data.recent_scans %}
-            <tr>
-              <td>{{ s.scan_name }}</td>
-              <td>{{ s.status }}</td>
-              <td>{{ s.completed_domains }}</td>
-              <td>{{ s.failed_domains }}</td>
-              <td><a href="/results?scan_id={{ s.id }}">Results</a></td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    {% else %}
-      <div class="empty">
-        <p>No scan history available.</p>
-        <a class="btn primary" href="/upload">Upload a CSV to start scanning</a>
-      </div>
-    {% endif %}
-  </div>
+  {% include "components/_dashboard_live.html" %}
 {% endblock %}

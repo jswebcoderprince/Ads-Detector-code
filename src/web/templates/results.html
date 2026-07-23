@@ -65,6 +65,32 @@
         {% endfor %}
       </fieldset>
 
+      <fieldset style="border:none;padding:0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <span style="font-size:.8rem;color:var(--muted);">Status</span>
+        {% for s in ['completed', 'failed', 'cancelled'] %}
+          <label style="flex-direction:row;align-items:center;gap:4px;">
+            <input type="checkbox" name="status" value="{{ s }}"
+                   {{ 'checked' if s in filter.statuses }}> {{ s|capitalize }}
+          </label>
+        {% endfor %}
+      </fieldset>
+
+      <label>Date
+        {% set dr = raw.date_range or '' %}
+        <select name="date_range">
+          <option value="" {{ 'selected' if dr == '' }}>Any time</option>
+          <option value="7" {{ 'selected' if dr == '7' }}>Last 7 days</option>
+          <option value="30" {{ 'selected' if dr == '30' }}>Last 30 days</option>
+          <option value="custom" {{ 'selected' if dr == 'custom' }}>Custom range</option>
+        </select>
+      </label>
+      <label>From
+        <input type="date" name="date_from" value="{{ raw.date_from or '' }}">
+      </label>
+      <label>To
+        <input type="date" name="date_to" value="{{ raw.date_to or '' }}">
+      </label>
+
       <button class="btn" type="submit">Apply</button>
     </form>
   </div>

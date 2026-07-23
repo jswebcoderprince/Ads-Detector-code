@@ -395,3 +395,144 @@ def test_tag_filter_is_scan_scoped(db, scan_id) -> None:
 
     res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, tag_ids=[hot]))
     assert {r.domain for r in res.rows} == {"a.com"}
+
+
+# --- FR-012 status filtering ------------------------------------------------
+
+
+def _set_error(db: Database, website_id: int, message: str) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE scan_results SET error_message = ? WHERE website_id = ?",
+            (message, website_id),
+        )
+        conn.commit()
+
+
+def _set_created_at(db: Database, website_id: int, created_at: str) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE scan_results SET created_at = ? WHERE website_id = ?",
+            (created_at, website_id),
+        )
+        conn.commit()
+
+
+def test_status_completed_excludes_errored(db, scan_id) -> None:
+    ok = seed_website(db, scan_id, "ok.com")
+    bad = seed_website(db, scan_id, "bad.com")
+    _set_error(db, bad, "timeout")
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, statuses=["completed"]))
+    assert {r.domain for r in res.rows} == {"ok.com"}
+    assert ok in {r.website_id for r in res.rows}
+
+
+def test_status_failed_only_errored(db, scan_id) -> None:
+    seed_website(db, scan_id, "ok.com")
+    bad = seed_website(db, scan_id, "bad.com")
+    _set_error(db, bad, "timeout")
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, statuses=["failed"]))
+    assert {r.domain for r in res.rows} == {"bad.com"}
+
+
+def test_status_cancelled_uses_parent_scan(db) -> None:
+    cancelled = ScanSessionRepository(db).create(scan_name="Cancelled", total_domains=0).id
+    with db.connect() as conn:
+        conn.execute("UPDATE scan_sessions SET status = 'cancelled' WHERE id = ?", (cancelled,))
+        conn.commit()
+    seed_website(db, cancelled, "gone.com")
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=cancelled, statuses=["cancelled"]))
+    assert {r.domain for r in res.rows} == {"gone.com"}
+
+
+def test_status_multiple_is_or(db, scan_id) -> None:
+    seed_website(db, scan_id, "ok.com")
+    bad = seed_website(db, scan_id, "bad.com")
+    _set_error(db, bad, "boom")
+
+    res = ResultQueryService(db).query(
+        ResultFilter(scan_id=scan_id, statuses=["completed", "failed"])
+    )
+    assert {r.domain for r in res.rows} == {"ok.com", "bad.com"}
+
+
+def test_status_count_matches_query(db, scan_id) -> None:
+    seed_website(db, scan_id, "ok.com")
+    bad = seed_website(db, scan_id, "bad.com")
+    _set_error(db, bad, "boom")
+
+    svc = ResultQueryService(db)
+    f = ResultFilter(scan_id=scan_id, statuses=["failed"])
+    assert svc.count(f) == svc.query(f).total == 1
+
+
+# --- FR-012 date filtering --------------------------------------------------
+
+
+def test_date_from_excludes_older(db, scan_id) -> None:
+    old = seed_website(db, scan_id, "old.com")
+    seed_website(db, scan_id, "new.com")  # keeps "now" default
+    _set_created_at(db, old, "2020-01-01 00:00:00")
+
+    res = ResultQueryService(db).query(
+        ResultFilter(scan_id=scan_id, date_from="2021-01-01 00:00:00")
+    )
+    assert {r.domain for r in res.rows} == {"new.com"}
+
+
+def test_date_to_excludes_newer(db, scan_id) -> None:
+    old = seed_website(db, scan_id, "old.com")
+    seed_website(db, scan_id, "new.com")
+    _set_created_at(db, old, "2020-01-01 00:00:00")
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, date_to="2020-12-31 23:59:59"))
+    assert {r.domain for r in res.rows} == {"old.com"}
+
+
+def test_date_range_between_bounds(db, scan_id) -> None:
+    a = seed_website(db, scan_id, "jan.com")
+    b = seed_website(db, scan_id, "jun.com")
+    c = seed_website(db, scan_id, "dec.com")
+    _set_created_at(db, a, "2023-01-15 12:00:00")
+    _set_created_at(db, b, "2023-06-15 12:00:00")
+    _set_created_at(db, c, "2023-12-15 12:00:00")
+
+    res = ResultQueryService(db).query(
+        ResultFilter(
+            scan_id=scan_id,
+            date_from="2023-05-01 00:00:00",
+            date_to="2023-07-01 00:00:00",
+        )
+    )
+    assert {r.domain for r in res.rows} == {"jun.com"}
+
+
+def test_status_and_date_combined(db, scan_id) -> None:
+    old_ok = seed_website(db, scan_id, "old-ok.com")
+    new_ok = seed_website(db, scan_id, "new-ok.com")
+    new_bad = seed_website(db, scan_id, "new-bad.com")
+    _set_created_at(db, old_ok, "2020-01-01 00:00:00")
+    _set_error(db, new_bad, "boom")
+
+    res = ResultQueryService(db).query(
+        ResultFilter(
+            scan_id=scan_id,
+            statuses=["completed"],
+            date_from="2021-01-01 00:00:00",
+        )
+    )
+    assert {r.domain for r in res.rows} == {"new-ok.com"}
+    assert new_ok in {r.website_id for r in res.rows}
+
+
+def test_date_count_matches_query(db, scan_id) -> None:
+    old = seed_website(db, scan_id, "old.com")
+    seed_website(db, scan_id, "new.com")
+    _set_created_at(db, old, "2020-01-01 00:00:00")
+
+    svc = ResultQueryService(db)
+    f = ResultFilter(scan_id=scan_id, date_from="2021-01-01 00:00:00")
+    assert svc.count(f) == svc.query(f).total == 1

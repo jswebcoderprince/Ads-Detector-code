@@ -1,12 +1,35 @@
-{# Notes fragment (list + add form). Note text is autoescaped by Jinja2. #}
+{# Notes fragment (list + add form). Note text is autoescaped by Jinja2.
+   When `editing_id` matches a note, that row renders an inline edit form
+   instead of its text -- same #notes swap pattern as add/delete. #}
+{% set editing = editing_id | default(none) %}
 {% if notes %}
   <ul style="list-style:none;padding:0;">
     {% for note in notes %}
-      <li style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;gap:10px;">
-        <span>{{ note.note_text }}</span>
-        <button class="btn"
-                hx-post="/fragments/websites/{{ website_id }}/notes/{{ note.id }}/delete"
-                hx-target="#notes" hx-swap="innerHTML">Delete</button>
+      <li style="border-bottom:1px solid var(--border);padding:8px 0;">
+        {% if editing is not none and note.id == editing %}
+          <form hx-post="/fragments/websites/{{ website_id }}/notes/{{ note.id }}"
+                hx-target="#notes" hx-swap="innerHTML">
+            <textarea name="note_text" rows="2" required>{{ note.note_text }}</textarea>
+            <div style="margin-top:6px;display:flex;gap:6px;">
+              <button class="btn primary" type="submit">Save</button>
+              <button class="btn" type="button"
+                      hx-get="/fragments/websites/{{ website_id }}/notes"
+                      hx-target="#notes" hx-swap="innerHTML">Cancel</button>
+            </div>
+          </form>
+        {% else %}
+          <div style="display:flex;justify-content:space-between;gap:10px;">
+            <span>{{ note.note_text }}</span>
+            <span style="display:flex;gap:6px;">
+              <button class="btn"
+                      hx-get="/fragments/websites/{{ website_id }}/notes/{{ note.id }}/edit"
+                      hx-target="#notes" hx-swap="innerHTML">Edit</button>
+              <button class="btn"
+                      hx-post="/fragments/websites/{{ website_id }}/notes/{{ note.id }}/delete"
+                      hx-target="#notes" hx-swap="innerHTML">Delete</button>
+            </span>
+          </div>
+        {% endif %}
       </li>
     {% endfor %}
   </ul>

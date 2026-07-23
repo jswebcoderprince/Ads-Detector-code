@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -90,6 +91,35 @@ def dashboard(request: Request) -> HTMLResponse:
         active="dashboard",
         data=data,
         active_scan=active,
+    )
+
+
+@router.get("/fragments/dashboard/search", response_class=HTMLResponse)
+def dashboard_search(request: Request, q: str = Query("")) -> HTMLResponse:
+    """Dashboard quick search: matching domains, swapped in without a reload.
+
+    Reuses ``WebsiteRepository.search`` (parameterized LIKE); an empty query
+    renders nothing.
+    """
+    term = q.strip()
+    results = WebsiteRepository(_db(request)).search(term) if term else []
+    return _render(request, "components/_search_results.html", results=results, term=term)
+
+
+@router.get("/fragments/dashboard/live", response_class=HTMLResponse)
+def dashboard_live(request: Request) -> HTMLResponse:
+    """Live dashboard region, re-rendered by the auto-refresh poll.
+
+    Reuses ``DashboardService``. The fragment keeps polling only while a scan
+    is active; when ``active_scan`` is None the returned markup has no polling
+    trigger, so the refresh loop stops on its own.
+    """
+    service = DashboardService(_db(request))
+    return _render(
+        request,
+        "components/_dashboard_live.html",
+        data=service.summary(),
+        active_scan=service.active_scan(),
     )
 
 
@@ -240,6 +270,25 @@ def stop_scan_fragment(request: Request, scan_id: int) -> HTMLResponse:
 # --- Results table ----------------------------------------------------------
 
 
+def _resolve_dates(
+    date_range: Optional[str], date_from: Optional[str], date_to: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    """Turn a date preset (or a custom range) into created_at bounds.
+
+    Presets ('7' / '30') compute a lower bound from now; 'custom' uses the two
+    date inputs (widened to cover the whole day). Anything else = no date bound.
+    """
+    if date_range == "7":
+        return (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S"), None
+    if date_range == "30":
+        return (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"), None
+    if date_range == "custom":
+        lower = f"{date_from} 00:00:00" if date_from else None
+        upper = f"{date_to} 23:59:59" if date_to else None
+        return lower, upper
+    return None, None
+
+
 def _build_filter(
     scan_id: int,
     search: Optional[str],
@@ -252,7 +301,12 @@ def _build_filter(
     tag_ids: list[int],
     min_score: Optional[int],
     max_score: Optional[int],
+    status: Optional[list[str]] = None,
+    date_range: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> ResultFilter:
+    df, dt = _resolve_dates(date_range, date_from, date_to)
     return ResultFilter(
         scan_id=scan_id,
         search=search or None,
@@ -261,6 +315,9 @@ def _build_filter(
         confidence_levels=[c for c in confidence if c],
         platforms=[p for p in platforms if p],
         tag_ids=[t for t in tag_ids if t],
+        statuses=[s for s in (status or []) if s],
+        date_from=df,
+        date_to=dt,
         min_prospect_score=min_score,
         max_prospect_score=max_score,
         sort=sort or None,
@@ -269,7 +326,9 @@ def _build_filter(
     )
 
 
-def _results_context(request: Request, result_filter: ResultFilter) -> dict:
+def _results_context(
+    request: Request, result_filter: ResultFilter, extras: Optional[dict] = None
+) -> dict:
     page = ResultQueryService(_db(request)).query(result_filter)
     # export_qs lets the "Export CSV" link carry the *current* filter. Because
     # the results table fragment re-renders on every filter/pagination change,
@@ -277,11 +336,12 @@ def _results_context(request: Request, result_filter: ResultFilter) -> dict:
     return {
         "page_data": page,
         "filter": result_filter,
-        "export_qs": _results_querystring(result_filter),
+        "export_qs": _results_querystring(result_filter, extras),
+        "raw": extras or {},
     }
 
 
-def _results_querystring(f: ResultFilter) -> str:
+def _results_querystring(f: ResultFilter, extras: Optional[dict] = None) -> str:
     """Canonical /results query string for a filter, for browser-URL persistence.
 
     Mirrors exactly the query params ``results_page`` reads, so a URL pushed
@@ -305,11 +365,59 @@ def _results_querystring(f: ResultFilter) -> str:
         params.append(("platforms", platform))
     for tag_id in f.tag_ids:
         params.append(("tag_ids", str(tag_id)))
+    for status in f.statuses:
+        params.append(("status", status))
     if f.min_prospect_score is not None:
         params.append(("min_score", str(f.min_prospect_score)))
     if f.max_prospect_score is not None:
         params.append(("max_score", str(f.max_prospect_score)))
+    # Date filters are persisted from the raw request values (the preset /
+    # custom dates), not the resolved timestamps, so the form re-populates.
+    extras = extras or {}
+    for key in ("date_range", "date_from", "date_to"):
+        if extras.get(key):
+            params.append((key, extras[key]))
     return urlencode(params)
+
+
+def _filter_from_form(form) -> tuple[ResultFilter, dict]:
+    """Rebuild the active ``ResultFilter`` from a posted filter form.
+
+    Bulk actions POST the whole filter form (via ``hx-include``) alongside the
+    selected rows, so the refreshed table honors the exact same filter the user
+    was looking at. Reuses ``_build_filter`` -- no second filter path.
+    """
+
+    def one(key: str) -> Optional[str]:
+        value = form.get(key)
+        return value if value not in (None, "") else None
+
+    def as_int(key: str) -> Optional[int]:
+        value = one(key)
+        return int(value) if value is not None else None
+
+    date_range = one("date_range")
+    date_from = one("date_from")
+    date_to = one("date_to")
+    result_filter = _build_filter(
+        int(form.get("scan_id")),
+        one("search"),
+        one("sort"),
+        as_int("page") or 1,
+        form.get("ads_detected"),
+        form.get("starred"),
+        form.getlist("confidence"),
+        [p for p in form.getlist("platforms") if p],
+        [int(t) for t in form.getlist("tag_ids") if t],
+        as_int("min_score"),
+        as_int("max_score"),
+        form.getlist("status"),
+        date_range,
+        date_from,
+        date_to,
+    )
+    extras = {"date_range": date_range, "date_from": date_from, "date_to": date_to}
+    return result_filter, extras
 
 
 @router.get("/results", response_class=HTMLResponse)
@@ -326,6 +434,10 @@ def results_page(
     tag_ids: list[int] = Query(default_factory=list),
     min_score: Optional[int] = Query(None, ge=0, le=100),
     max_score: Optional[int] = Query(None, ge=0, le=100),
+    status: list[str] = Query(default_factory=list),
+    date_range: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
 ) -> HTMLResponse:
     db = _db(request)
     scan = ScanSessionRepository(db).get_by_id(scan_id)
@@ -343,8 +455,13 @@ def results_page(
         tag_ids,
         min_score,
         max_score,
+        status,
+        date_range,
+        date_from,
+        date_to,
     )
-    ctx = _results_context(request, result_filter)
+    extras = {"date_range": date_range, "date_from": date_from, "date_to": date_to}
+    ctx = _results_context(request, result_filter, extras)
     return _render(
         request,
         "results.html",
@@ -371,6 +488,10 @@ def results_fragment(
     tag_ids: list[int] = Query(default_factory=list),
     min_score: Optional[int] = Query(None, ge=0, le=100),
     max_score: Optional[int] = Query(None, ge=0, le=100),
+    status: list[str] = Query(default_factory=list),
+    date_range: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
 ) -> HTMLResponse:
     result_filter = _build_filter(
         scan_id,
@@ -384,12 +505,17 @@ def results_fragment(
         tag_ids,
         min_score,
         max_score,
+        status,
+        date_range,
+        date_from,
+        date_to,
     )
-    ctx = _results_context(request, result_filter)
+    extras = {"date_range": date_range, "date_from": date_from, "date_to": date_to}
+    ctx = _results_context(request, result_filter, extras)
     response = _render(request, "components/_results_table.html", scan_id=scan_id, **ctx)
     # Reflect the active filter + page in the browser URL so a refresh, share,
     # or back/forward restores the same view (filter persistence).
-    response.headers["HX-Push-Url"] = "/results?" + _results_querystring(result_filter)
+    response.headers["HX-Push-Url"] = "/results?" + _results_querystring(result_filter, extras)
     return response
 
 
@@ -406,6 +532,10 @@ def export_download(
     tag_ids: list[int] = Query(default_factory=list),
     min_score: Optional[int] = Query(None, ge=0, le=100),
     max_score: Optional[int] = Query(None, ge=0, le=100),
+    status: list[str] = Query(default_factory=list),
+    date_range: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
 ) -> Response:
     """Download the current filtered results as CSV (FR-013/020).
 
@@ -425,6 +555,10 @@ def export_download(
         tag_ids,
         min_score,
         max_score,
+        status,
+        date_range,
+        date_from,
+        date_to,
     )
     config = _config(request)
     result = ExportService(_db(request), max_rows=config.export_max_rows).export_csv(result_filter)
@@ -533,12 +667,81 @@ def toggle_star(request: Request, website_id: int) -> HTMLResponse:
     return _render(request, "components/_star.html", website=website)
 
 
+# --- Bulk selection actions (FR-011 / FR-014) -------------------------------
+
+
+def _bulk_website_ids(form) -> list[int]:
+    """Selected row ids from a bulk-action form (ignores non-integer noise)."""
+    ids: list[int] = []
+    for raw in form.getlist("website_ids"):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def _bulk_table_response(request: Request, form) -> HTMLResponse:
+    """Re-render the results table under the form's active filter."""
+    result_filter, extras = _filter_from_form(form)
+    ctx = _results_context(request, result_filter, extras)
+    return _render(request, "components/_results_table.html", scan_id=result_filter.scan_id, **ctx)
+
+
+@router.post("/fragments/results/bulk-star", response_class=HTMLResponse)
+async def bulk_star(request: Request) -> HTMLResponse:
+    """Star every selected website, then re-render the filtered table.
+
+    Reuses ``StarRepository`` (idempotent star) -- no bulk-specific DB logic.
+    """
+    form = await request.form()
+    stars = StarRepository(_db(request))
+    for website_id in _bulk_website_ids(form):
+        if WebsiteRepository(_db(request)).get_by_id(website_id) is not None:
+            stars.star(website_id)
+    return _bulk_table_response(request, form)
+
+
+@router.post("/fragments/results/bulk-tag", response_class=HTMLResponse)
+async def bulk_tag(request: Request) -> HTMLResponse:
+    """Assign a tag (by name) to every selected website, then re-render.
+
+    Reuses ``TagRepository.get_or_create`` + ``assign_to_website`` (INSERT OR
+    IGNORE), so re-tagging is safe. An empty tag name is a no-op.
+    """
+    form = await request.form()
+    tag_name = (form.get("bulk_tag") or "").strip()
+    website_ids = _bulk_website_ids(form)
+    if tag_name and website_ids:
+        tags = TagRepository(_db(request))
+        tag = tags.get_or_create(tag_name)
+        websites = WebsiteRepository(_db(request))
+        for website_id in website_ids:
+            if websites.get_by_id(website_id) is not None:
+                tags.assign_to_website(website_id, tag.id)
+    return _bulk_table_response(request, form)
+
+
 # --- Notes fragments --------------------------------------------------------
 
 
-def _notes_response(request: Request, website_id: int) -> HTMLResponse:
+def _notes_response(
+    request: Request, website_id: int, editing_id: Optional[int] = None
+) -> HTMLResponse:
     notes = NoteRepository(_db(request)).list_by_website(website_id)
-    return _render(request, "components/_notes.html", notes=notes, website_id=website_id)
+    return _render(
+        request,
+        "components/_notes.html",
+        notes=notes,
+        website_id=website_id,
+        editing_id=editing_id,
+    )
+
+
+@router.get("/fragments/websites/{website_id}/notes", response_class=HTMLResponse)
+def list_notes(request: Request, website_id: int) -> HTMLResponse:
+    """Re-render the notes list (used to cancel an in-progress edit)."""
+    return _notes_response(request, website_id)
 
 
 @router.post("/fragments/websites/{website_id}/notes", response_class=HTMLResponse)
@@ -546,6 +749,28 @@ def add_note(request: Request, website_id: int, note_text: str = Form(...)) -> H
     text = note_text.strip()
     if text:
         NoteRepository(_db(request)).create(website_id=website_id, note_text=text)
+    return _notes_response(request, website_id)
+
+
+@router.get("/fragments/websites/{website_id}/notes/{note_id}/edit", response_class=HTMLResponse)
+def edit_note_form(request: Request, website_id: int, note_id: int) -> HTMLResponse:
+    """Render the notes list with one note switched to its inline edit form."""
+    return _notes_response(request, website_id, editing_id=note_id)
+
+
+@router.post("/fragments/websites/{website_id}/notes/{note_id}", response_class=HTMLResponse)
+def update_note(
+    request: Request, website_id: int, note_id: int, note_text: str = Form(...)
+) -> HTMLResponse:
+    """Save an edited note. Empty text is rejected -- the edit form stays open.
+
+    Reuses ``NoteRepository.update``; text is stored as-is and autoescaped on
+    render, so markup can never execute (XSS-safe).
+    """
+    text = note_text.strip()
+    if not text:
+        return _notes_response(request, website_id, editing_id=note_id)
+    NoteRepository(_db(request)).update(note_id, text)
     return _notes_response(request, website_id)
 
 

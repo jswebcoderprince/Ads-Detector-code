@@ -55,6 +55,9 @@ class ResultFilter:
     platforms: list[str] = field(default_factory=list)  # AND: must have ALL
     tag_ids: list[int] = field(default_factory=list)  # AND: must have ALL
     starred: Optional[bool] = None
+    statuses: list[str] = field(default_factory=list)  # OR: completed/failed/cancelled
+    date_from: Optional[str] = None  # inclusive lower bound on scan_results.created_at
+    date_to: Optional[str] = None  # inclusive upper bound (caller supplies full timestamp)
     sort: Optional[str] = None
     page: int = 1
     page_size: int = 50
@@ -172,6 +175,34 @@ class ResultQueryService:
             )
             params.extend(f.tag_ids)
             params.append(len(set(f.tag_ids)))
+
+        if f.statuses:
+            # OR within the status group; AND with everything else. A result's
+            # status is derived from existing columns rather than a new one:
+            #   completed -> no error recorded
+            #   failed    -> an error was recorded
+            #   cancelled -> its parent scan was cancelled
+            status_sql: list[str] = []
+            for status in f.statuses:
+                if status == "completed":
+                    status_sql.append("sr.error_message IS NULL")
+                elif status == "failed":
+                    status_sql.append("sr.error_message IS NOT NULL")
+                elif status == "cancelled":
+                    status_sql.append(
+                        "EXISTS (SELECT 1 FROM scan_sessions ss "
+                        "WHERE ss.id = sr.scan_id AND ss.status = 'cancelled')"
+                    )
+            if status_sql:
+                clauses.append("(" + " OR ".join(status_sql) + ")")
+
+        if f.date_from:
+            clauses.append("sr.created_at >= ?")
+            params.append(f.date_from)
+
+        if f.date_to:
+            clauses.append("sr.created_at <= ?")
+            params.append(f.date_to)
 
         return " AND ".join(clauses), params
 

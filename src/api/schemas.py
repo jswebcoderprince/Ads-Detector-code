@@ -40,6 +40,9 @@ class FilterRequest(BaseModel):
     platforms: list[str] = Field(default_factory=list)
     tag_ids: list[int] = Field(default_factory=list)
     starred: Optional[bool] = None
+    statuses: list[str] = Field(default_factory=list)
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
     sort: Optional[str] = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=200)
@@ -59,6 +62,9 @@ class FilterRequest(BaseModel):
             platforms=self.platforms,
             tag_ids=self.tag_ids,
             starred=self.starred,
+            statuses=self.statuses,
+            date_from=self.date_from,
+            date_to=self.date_to,
             sort=self.sort,
             page=self.page,
             page_size=self.page_size,

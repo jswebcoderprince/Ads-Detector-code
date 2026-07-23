@@ -1,0 +1,11 @@
+{# Dashboard quick-search results (swapped into #search-results). Domain text
+   is autoescaped by Jinja2. #}
+{% if results %}
+  <ul style="list-style:none;padding:0;margin:8px 0 0;">
+    {% for w in results %}
+      <li style="padding:4px 0;"><a href="/websites/{{ w.id }}">{{ w.domain }}</a></li>
+    {% endfor %}
+  </ul>
+{% elif term %}
+  <p class="muted" style="margin:8px 0 0;">No websites match “{{ term }}”.</p>
+{% endif %}

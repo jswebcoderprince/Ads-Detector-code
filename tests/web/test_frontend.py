@@ -90,6 +90,83 @@ def test_empty_dashboard_prompts_upload(client) -> None:
     assert "No scan history available" in html
 
 
+# --- Dashboard quick search (FR-010) ----------------------------------------
+
+
+def test_dashboard_shows_search_control(client) -> None:
+    html = client.get("/dashboard").text
+    assert "Quick search" in html
+    assert "/fragments/dashboard/search" in html
+
+
+def test_dashboard_search_matches_domain(client, db) -> None:
+    scan = make_scan(db, "Search")
+    seed_result(db, scan, "roofing-pros.com")
+    seed_result(db, scan, "plumbing.com")
+
+    frag = client.get("/fragments/dashboard/search?q=roof").text
+    assert "roofing-pros.com" in frag
+    assert "plumbing.com" not in frag
+    assert 'href="/websites/' in frag  # links through to detail
+
+
+def test_dashboard_search_no_result(client, db) -> None:
+    scan = make_scan(db, "Search")
+    seed_result(db, scan, "example.com")
+    frag = client.get("/fragments/dashboard/search?q=zzz").text
+    assert "No websites match" in frag
+
+
+def test_dashboard_search_empty_query_is_blank(client, db) -> None:
+    scan = make_scan(db, "Search")
+    seed_result(db, scan, "example.com")
+    frag = client.get("/fragments/dashboard/search?q=").text
+    assert "example.com" not in frag
+    assert "No websites match" not in frag
+
+
+def test_dashboard_search_term_is_escaped(client, db) -> None:
+    scan = make_scan(db, "Search")
+    seed_result(db, scan, "example.com")
+    frag = client.get("/fragments/dashboard/search?q=<script>x</script>").text
+    assert "<script>x</script>" not in frag
+    assert "&lt;script&gt;" in frag
+
+
+# --- Dashboard auto-refresh -------------------------------------------------
+
+
+def _set_status(db, scan_id, status):
+    ScanSessionRepository(db).update_status(scan_id, status=status)
+
+
+def test_dashboard_polls_while_scan_active(client, db) -> None:
+    scan = make_scan(db, "Running")
+    _set_status(db, scan, "processing")
+    html = client.get("/dashboard").text
+    # Live region carries the polling trigger while a scan is processing.
+    assert 'hx-get="/fragments/dashboard/live"' in html
+    assert 'hx-trigger="every 3s"' in html
+
+
+def test_dashboard_no_poll_when_idle(client, db) -> None:
+    scan = make_scan(db, "Done")
+    _set_status(db, scan, "completed")
+    html = client.get("/dashboard").text
+    assert 'hx-trigger="every 3s"' not in html
+
+
+def test_dashboard_live_fragment_stops_when_scan_finishes(client, db) -> None:
+    scan = make_scan(db, "Transition")
+    _set_status(db, scan, "processing")
+    active = client.get("/fragments/dashboard/live").text
+    assert 'hx-trigger="every 3s"' in active
+
+    _set_status(db, scan, "completed")
+    idle = client.get("/fragments/dashboard/live").text
+    assert 'hx-trigger="every 3s"' not in idle
+
+
 # --- Upload -----------------------------------------------------------------
 
 
@@ -199,6 +276,160 @@ def test_results_no_matches_message(client, db) -> None:
     assert "No websites match your selected filters" in frag
 
 
+# --- Status & date filters (FR-012) -----------------------------------------
+
+
+def _fail_result(db, website_id, message="timeout"):
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE scan_results SET error_message = ? WHERE website_id = ?", (message, website_id)
+        )
+        conn.commit()
+
+
+def _backdate_result(db, website_id, created_at):
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE scan_results SET created_at = ? WHERE website_id = ?", (created_at, website_id)
+        )
+        conn.commit()
+
+
+def test_results_page_shows_status_and_date_controls(client, db) -> None:
+    scan = make_scan(db, "Controls")
+    seed_result(db, scan, "a.com")
+    html = client.get(f"/results?scan_id={scan}").text
+    assert 'name="status"' in html
+    assert 'value="completed"' in html and 'value="failed"' in html
+    assert 'name="date_range"' in html
+
+
+def test_status_filter_fragment(client, db) -> None:
+    scan = make_scan(db, "Status")
+    seed_result(db, scan, "ok.com")
+    bad = seed_result(db, scan, "bad.com")
+    _fail_result(db, bad)
+
+    frag = client.get(f"/fragments/results?scan_id={scan}&status=failed").text
+    assert "bad.com" in frag and "ok.com" not in frag
+
+
+def test_date_filter_fragment(client, db) -> None:
+    scan = make_scan(db, "Dates")
+    old = seed_result(db, scan, "old.com")
+    seed_result(db, scan, "new.com")
+    _backdate_result(db, old, "2020-01-01 00:00:00")
+
+    frag = client.get(
+        f"/fragments/results?scan_id={scan}&date_range=custom&date_from=2021-01-01"
+    ).text
+    assert "new.com" in frag and "old.com" not in frag
+
+
+def test_status_and_date_filters_combine_and_persist(client, db) -> None:
+    scan = make_scan(db, "Combined")
+    old = seed_result(db, scan, "old.com")
+    seed_result(db, scan, "new.com")
+    bad = seed_result(db, scan, "bad.com")
+    _backdate_result(db, old, "2020-01-01 00:00:00")
+    _fail_result(db, bad)
+
+    resp = client.get(
+        f"/fragments/results?scan_id={scan}&status=completed"
+        "&date_range=custom&date_from=2021-01-01"
+    )
+    assert "new.com" in resp.text
+    assert "old.com" not in resp.text and "bad.com" not in resp.text
+    # Filter persists into the pushed URL.
+    pushed = resp.headers["HX-Push-Url"]
+    assert "status=completed" in pushed
+    assert "date_range=custom" in pushed and "date_from=2021-01-01" in pushed
+
+
+# --- Bulk selection actions (FR-011 / FR-014) -------------------------------
+
+
+def test_results_table_has_selection_checkboxes_and_bulk_bar(client, db) -> None:
+    scan = make_scan(db, "Bulk")
+    seed_result(db, scan, "a.com")
+    frag = client.get(f"/fragments/results?scan_id={scan}").text
+    assert 'name="website_ids"' in frag
+    assert "/fragments/results/bulk-star" in frag
+    assert "/fragments/results/bulk-tag" in frag
+
+
+def test_bulk_star_selected_rows(client, db) -> None:
+    scan = make_scan(db, "BulkStar")
+    a = seed_result(db, scan, "a.com")
+    b = seed_result(db, scan, "b.com")
+    c = seed_result(db, scan, "c.com")
+
+    resp = client.post(
+        "/fragments/results/bulk-star",
+        data={"scan_id": scan, "website_ids": [a, b]},
+    )
+    assert resp.status_code == 200
+    stars = StarRepository(db)
+    assert stars.is_starred(a) is True
+    assert stars.is_starred(b) is True
+    assert stars.is_starred(c) is False
+
+
+def test_bulk_tag_selected_rows(client, db) -> None:
+    scan = make_scan(db, "BulkTag")
+    a = seed_result(db, scan, "a.com")
+    b = seed_result(db, scan, "b.com")
+    seed_result(db, scan, "c.com")
+
+    resp = client.post(
+        "/fragments/results/bulk-tag",
+        data={"scan_id": scan, "website_ids": [a, b], "bulk_tag": "Hot Lead"},
+    )
+    assert resp.status_code == 200
+    tags = TagRepository(db)
+    assert "Hot Lead" in {t.tag_name for t in tags.list_for_website(a)}
+    assert "Hot Lead" in {t.tag_name for t in tags.list_for_website(b)}
+
+
+def test_bulk_action_empty_selection_is_noop(client, db) -> None:
+    scan = make_scan(db, "BulkEmpty")
+    a = seed_result(db, scan, "a.com")
+    resp = client.post("/fragments/results/bulk-star", data={"scan_id": scan})
+    assert resp.status_code == 200
+    assert StarRepository(db).is_starred(a) is False
+
+
+def test_bulk_tag_preserves_active_filter(client, db) -> None:
+    scan = make_scan(db, "BulkFilter")
+    a = seed_result(db, scan, "high.com", confidence_level="High")
+    seed_result(db, scan, "low.com", confidence_level="Low")
+
+    resp = client.post(
+        "/fragments/results/bulk-tag",
+        data={
+            "scan_id": scan,
+            "website_ids": [a],
+            "bulk_tag": "Lead",
+            "confidence": "High",
+        },
+    )
+    # Refreshed table honors the confidence filter that was active.
+    assert "high.com" in resp.text and "low.com" not in resp.text
+
+
+def test_bulk_tag_name_is_escaped(client, db) -> None:
+    scan = make_scan(db, "BulkXSS")
+    a = seed_result(db, scan, "a.com")
+    client.post(
+        "/fragments/results/bulk-tag",
+        data={"scan_id": scan, "website_ids": [a], "bulk_tag": "<script>alert(1)</script>"},
+    )
+    # The tag now appears as a filter control on the results page; must be escaped.
+    html = client.get(f"/results?scan_id={scan}").text
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" in html
+
+
 # --- Star toggle ------------------------------------------------------------
 
 
@@ -254,6 +485,67 @@ def test_add_and_delete_note_fragment(client, db) -> None:
 
     after_delete = client.post(f"/fragments/websites/{wid}/notes/{note_id}/delete").text
     assert "No notes yet" in after_delete
+
+
+def test_edit_note_shows_inline_form(client, db) -> None:
+    scan = make_scan(db)
+    wid = seed_result(db, scan, "note.com")
+    client.post(f"/fragments/websites/{wid}/notes", data={"note_text": "First"})
+    note_id = NoteRepository(db).list_by_website(wid)[0].id
+
+    form = client.get(f"/fragments/websites/{wid}/notes/{note_id}/edit").text
+    # The edit form posts back to the update endpoint and prefills the text.
+    assert f"/fragments/websites/{wid}/notes/{note_id}" in form
+    assert "First" in form
+    assert "Save" in form and "Cancel" in form
+
+
+def test_update_note_persists(client, db) -> None:
+    scan = make_scan(db)
+    wid = seed_result(db, scan, "note.com")
+    client.post(f"/fragments/websites/{wid}/notes", data={"note_text": "Before"})
+    note_id = NoteRepository(db).list_by_website(wid)[0].id
+
+    resp = client.post(f"/fragments/websites/{wid}/notes/{note_id}", data={"note_text": "After"})
+    assert resp.status_code == 200
+    assert "After" in resp.text and "Before" not in resp.text
+    assert NoteRepository(db).get_by_id(note_id).note_text == "After"
+
+
+def test_update_note_empty_keeps_edit_form(client, db) -> None:
+    scan = make_scan(db)
+    wid = seed_result(db, scan, "note.com")
+    client.post(f"/fragments/websites/{wid}/notes", data={"note_text": "Keep me"})
+    note_id = NoteRepository(db).list_by_website(wid)[0].id
+
+    resp = client.post(f"/fragments/websites/{wid}/notes/{note_id}", data={"note_text": "   "})
+    # Empty text is rejected: original preserved, edit form still open.
+    assert NoteRepository(db).get_by_id(note_id).note_text == "Keep me"
+    assert "Save" in resp.text and "Cancel" in resp.text
+
+
+def test_update_note_markup_is_escaped(client, db) -> None:
+    scan = make_scan(db)
+    wid = seed_result(db, scan, "note.com")
+    client.post(f"/fragments/websites/{wid}/notes", data={"note_text": "orig"})
+    note_id = NoteRepository(db).list_by_website(wid)[0].id
+
+    resp = client.post(
+        f"/fragments/websites/{wid}/notes/{note_id}",
+        data={"note_text": "<script>alert(1)</script>"},
+    )
+    assert "<script>alert(1)</script>" not in resp.text
+    assert "&lt;script&gt;" in resp.text
+
+
+def test_cancel_edit_returns_note_list(client, db) -> None:
+    scan = make_scan(db)
+    wid = seed_result(db, scan, "note.com")
+    client.post(f"/fragments/websites/{wid}/notes", data={"note_text": "Stable"})
+
+    listing = client.get(f"/fragments/websites/{wid}/notes").text
+    assert "Stable" in listing
+    assert "Edit" in listing  # back to the read view, not the edit form
 
 
 # --- Tags fragment ----------------------------------------------------------
