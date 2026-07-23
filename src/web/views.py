@@ -35,6 +35,7 @@ from src.database.repository import (
     TagRepository,
     WebsiteRepository,
 )
+from src.services.backup import BackupError, BackupService
 from src.services.dashboard import DashboardService
 from src.services.export import ExportService
 from src.services.result_query import ResultFilter, ResultQueryService
@@ -440,10 +441,39 @@ def export_download(
 # --- Settings (FR-017) ------------------------------------------------------
 
 
+def _render_settings(
+    request: Request, error: Optional[str] = None, message: Optional[str] = None
+) -> HTMLResponse:
+    db = _db(request)
+    config = _config(request)
+    return _render(
+        request,
+        "settings.html",
+        active="settings",
+        settings=SettingsService(db).list_settings(config),
+        backups=BackupService(db.database_path, config.database_backup_dir).list_backups(),
+        error=error,
+        message=message,
+    )
+
+
 @router.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request) -> HTMLResponse:
-    settings = SettingsService(_db(request)).list_settings(_config(request))
-    return _render(request, "settings.html", active="settings", settings=settings)
+    return _render_settings(request)
+
+
+@router.post("/settings/backup", response_class=HTMLResponse)
+def settings_backup(request: Request) -> HTMLResponse:
+    """Create a database backup, then re-render the settings page with a result."""
+    config = _config(request)
+    service = BackupService(_db(request).database_path, config.database_backup_dir)
+    try:
+        result = service.create_backup()
+    except BackupError as exc:
+        return _render_settings(request, error=str(exc))
+    return _render_settings(
+        request, message=f"Backup created: {result.file_name} ({result.size_bytes} bytes)."
+    )
 
 
 @router.post("/settings", response_class=HTMLResponse)
@@ -475,16 +505,8 @@ async def settings_save(request: Request) -> HTMLResponse:
             error = str(exc)
             break
 
-    settings = service.list_settings(config)
     message = None if error else (f"Saved {saved} setting(s)." if saved else None)
-    return _render(
-        request,
-        "settings.html",
-        active="settings",
-        settings=settings,
-        error=error,
-        message=message,
-    )
+    return _render_settings(request, error=error, message=message)
 
 
 @router.get("/websites/{website_id}", response_class=HTMLResponse)

@@ -512,3 +512,54 @@ def test_settings_threshold_ordering_enforced_via_api(client) -> None:
     )
     assert resp.status_code == 400
     assert_error(resp.json())
+
+
+# --- Database backup (FR-009 AC-006) ----------------------------------------
+
+
+def _backup_client(db, tmp_path):
+    from dataclasses import replace
+    from fastapi.testclient import TestClient
+    from src.api.app import create_app
+    from src.core.config import load_config
+    from tests.api.conftest import FakeLauncher
+
+    cfg = replace(load_config(), database_backup_dir=str(tmp_path / "backups"))
+    return TestClient(create_app(db=db, config=cfg, scan_launcher=FakeLauncher(db)))
+
+
+def test_backup_endpoint_creates_backup(db, tmp_path) -> None:
+    WebsiteRepository(db).create(domain="example.com")
+    client = _backup_client(db, tmp_path)
+
+    data = assert_success(client.post("/api/backup").json())
+    assert data["file_name"].endswith(".db")
+    assert data["size_bytes"] > 0
+    from pathlib import Path
+
+    assert Path(data["path"]).exists()
+
+
+def test_backup_list_endpoint(db, tmp_path) -> None:
+    client = _backup_client(db, tmp_path)
+    client.post("/api/backup")
+    client.post("/api/backup")
+    data = assert_success(client.get("/api/backups").json())
+    assert len(data) == 2
+
+
+def test_backup_invalid_destination_returns_400(db, tmp_path) -> None:
+    # Point the backup dir at an existing FILE so it cannot be a directory.
+    (tmp_path / "backups").write_text("not a dir")
+    from dataclasses import replace
+    from fastapi.testclient import TestClient
+    from src.api.app import create_app
+    from src.core.config import load_config
+    from tests.api.conftest import FakeLauncher
+
+    cfg = replace(load_config(), database_backup_dir=str(tmp_path / "backups"))
+    client = TestClient(create_app(db=db, config=cfg, scan_launcher=FakeLauncher(db)))
+
+    resp = client.post("/api/backup")
+    assert resp.status_code == 400
+    assert_error(resp.json())

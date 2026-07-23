@@ -708,3 +708,44 @@ def test_setting_value_is_neutralized(client, db) -> None:
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" not in html  # not even escaped -- it never renders
     assert 'value="30"' in html  # fell back to the safe default
+
+
+# --- Database backup UI (FR-009 AC-006) -------------------------------------
+
+
+def _backup_web_client(db, tmp_path):
+    from dataclasses import replace
+    from fastapi.testclient import TestClient
+    from src.core.config import load_config
+    from src.web.app import create_full_app
+    from tests.web.conftest import FakeLauncher
+
+    cfg = replace(load_config(), database_backup_dir=str(tmp_path / "backups"))
+    return TestClient(create_full_app(db=db, config=cfg, scan_launcher=FakeLauncher(db)))
+
+
+def test_settings_page_has_backup_action(client) -> None:
+    html = client.get("/settings").text
+    assert "Database backup" in html
+    assert 'action="/settings/backup"' in html
+
+
+def test_backup_action_creates_and_lists_backup(db, tmp_path) -> None:
+    WebsiteRepository(db).create(domain="example.com")
+    c = _backup_web_client(db, tmp_path)
+
+    resp = c.post("/settings/backup")
+    assert resp.status_code == 200
+    assert "Backup created" in resp.text
+    # The new backup is now listed on the page.
+    assert ".db" in resp.text
+    from pathlib import Path
+
+    assert list(Path(tmp_path / "backups").glob("*.db"))
+
+
+def test_backup_action_invalid_destination_shows_error(db, tmp_path) -> None:
+    (tmp_path / "backups").write_text("not a dir")
+    c = _backup_web_client(db, tmp_path)
+    resp = c.post("/settings/backup")
+    assert "flash error" in resp.text

@@ -44,4 +44,26 @@
       <button class="btn primary" type="submit" style="margin-top:14px;">Save settings</button>
     </form>
   </div>
+
+  <div class="panel">
+    <h2>Database backup</h2>
+    <p class="muted">Create a consistent snapshot of the database (safe to run at any time).
+       Backups are written to the configured backup directory and never overwrite an existing file.</p>
+    <form action="/settings/backup" method="post">
+      <button class="btn" type="submit">Create backup now</button>
+    </form>
+
+    {% if backups %}
+      <table style="margin-top:14px;">
+        <thead><tr><th>Backup file</th><th>Size</th></tr></thead>
+        <tbody>
+          {% for b in backups %}
+            <tr><td>{{ b.file_name }}</td><td class="muted">{{ b.size_bytes }} bytes</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted" style="margin-top:10px;">No backups yet.</p>
+    {% endif %}
+  </div>
 {% endblock %}
