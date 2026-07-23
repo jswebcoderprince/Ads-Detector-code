@@ -1,0 +1,350 @@
+"""FastAPI TestClient tests for the Phase 3 API layer.
+
+Verifies the response envelope, validation errors, pagination, XSS-safe
+note/tag handling, the star/notes/tags CRUD, and the scan lifecycle.
+"""
+
+from __future__ import annotations
+
+import io
+
+from src.database.repository import (
+    DetectionRepository,
+    ScanQueueRepository,
+    ScanResultRepository,
+    ScanSessionRepository,
+    WebsiteRepository,
+)
+
+# --- Helpers ----------------------------------------------------------------
+
+
+def assert_success(body: dict) -> dict:
+    assert body["status"] == "success"
+    assert "message" in body
+    assert "data" in body
+    return body["data"]
+
+
+def assert_error(body: dict) -> None:
+    assert body["status"] == "error"
+    assert "message" in body
+    assert "error_code" in body
+
+
+def seed_scan_with_result(db, domain="shop.example", **result_kwargs) -> tuple[int, int]:
+    scan = ScanSessionRepository(db).create(scan_name="Test", total_domains=1)
+    website = WebsiteRepository(db).create(domain=domain)
+    ScanResultRepository(db).create(
+        website_id=website.id, scan_id=scan.id, ads_detected=True, **result_kwargs
+    )
+    return scan.id, website.id
+
+
+# --- Envelope ---------------------------------------------------------------
+
+
+def test_dashboard_returns_success_envelope(client, db) -> None:
+    resp = client.get("/api/dashboard")
+    assert resp.status_code == 200
+    data = assert_success(resp.json())
+    assert "total_websites_scanned" in data
+    assert "confidence_distribution" in data
+
+
+def test_not_found_returns_error_envelope(client) -> None:
+    resp = client.get("/api/websites/9999")
+    assert resp.status_code == 404
+    body = resp.json()
+    assert_error(body)
+    assert body["error_code"] == "NOT_FOUND"
+
+
+# --- Results & pagination ---------------------------------------------------
+
+
+def test_list_results_pagination(client, db) -> None:
+    scan = ScanSessionRepository(db).create(scan_name="P", total_domains=0)
+    for i in range(5):
+        w = WebsiteRepository(db).create(domain=f"site{i}.com")
+        ScanResultRepository(db).create(
+            website_id=w.id,
+            scan_id=scan.id,
+            ads_detected=True,
+            prospect_score=50,
+            confidence_level="Medium",
+        )
+
+    resp = client.get(f"/api/results?scan_id={scan.id}&page=1&limit=2")
+    data = assert_success(resp.json())
+    assert len(data["results"]) == 2
+    assert data["total"] == 5
+    assert data["total_pages"] == 3
+    assert data["page"] == 1
+
+
+def test_filter_results_returns_matching_count(client, db) -> None:
+    scan = ScanSessionRepository(db).create(scan_name="F", total_domains=0)
+    for domain, level in [("a.com", "High"), ("b.com", "High"), ("c.com", "Low")]:
+        w = WebsiteRepository(db).create(domain=domain)
+        ScanResultRepository(db).create(
+            website_id=w.id, scan_id=scan.id, ads_detected=True, confidence_level=level
+        )
+
+    resp = client.post(
+        "/api/results/filter",
+        json={"scan_id": scan.id, "confidence_levels": ["High"]},
+    )
+    data = assert_success(resp.json())
+    assert data["matching_results"] == 2
+    assert data["total"] == 2
+
+
+def test_filter_platform_and_semantics(client, db) -> None:
+    scan = ScanSessionRepository(db).create(scan_name="AND", total_domains=0)
+    both = WebsiteRepository(db).create(domain="both.com")
+    one = WebsiteRepository(db).create(domain="one.com")
+    for wid in (both.id, one.id):
+        ScanResultRepository(db).create(website_id=wid, scan_id=scan.id, ads_detected=True)
+    DetectionRepository(db).create(
+        website_id=both.id, scan_id=scan.id, platform="Google Ads", evidence="[]", confidence=90
+    )
+    DetectionRepository(db).create(
+        website_id=both.id, scan_id=scan.id, platform="Meta Pixel", evidence="[]", confidence=90
+    )
+    DetectionRepository(db).create(
+        website_id=one.id, scan_id=scan.id, platform="Google Ads", evidence="[]", confidence=90
+    )
+
+    resp = client.post(
+        "/api/results/filter",
+        json={"scan_id": scan.id, "platforms": ["Google Ads", "Meta Pixel"]},
+    )
+    data = assert_success(resp.json())
+    assert {r["domain"] for r in data["results"]} == {"both.com"}
+
+
+# --- Validation errors ------------------------------------------------------
+
+
+def test_filter_validation_error_envelope(client, db) -> None:
+    # min_prospect_score out of range (>100) fails Pydantic validation.
+    resp = client.post("/api/results/filter", json={"scan_id": 1, "min_prospect_score": 500})
+    assert resp.status_code == 422
+    assert_error(resp.json())
+    assert resp.json()["error_code"] == "VALIDATION_ERROR"
+
+
+def test_missing_required_query_param(client) -> None:
+    resp = client.get("/api/results")  # scan_id required
+    assert resp.status_code == 422
+    assert_error(resp.json())
+
+
+def test_empty_note_rejected(client, db) -> None:
+    _, website_id = seed_scan_with_result(db)
+    resp = client.post(f"/api/websites/{website_id}/notes", json={"note_text": ""})
+    assert resp.status_code == 422
+    assert_error(resp.json())
+
+
+# --- Website detail ---------------------------------------------------------
+
+
+def test_website_detail_shape(client, db) -> None:
+    scan_id, website_id = seed_scan_with_result(
+        db,
+        confidence_score=90,
+        confidence_level="High",
+        prospect_score=80,
+        classification="Hot",
+    )
+    DetectionRepository(db).create(
+        website_id=website_id,
+        scan_id=scan_id,
+        platform="Meta Pixel",
+        evidence='[{"rule_id": "META_PIXEL_001", "matched_value": "fbq("}]',
+        confidence=90,
+    )
+    data = assert_success(client.get(f"/api/websites/{website_id}").json())
+    assert data["website"]["domain"] == "shop.example"
+    assert data["latest_result"]["classification"] == "Hot"
+    assert data["detections"][0]["platform"] == "Meta Pixel"
+    assert data["detections"][0]["evidence"][0]["rule_id"] == "META_PIXEL_001"
+
+
+# --- Star -------------------------------------------------------------------
+
+
+def test_star_and_unstar(client, db) -> None:
+    _, website_id = seed_scan_with_result(db)
+
+    starred = assert_success(client.post(f"/api/websites/{website_id}/star").json())
+    assert starred["is_starred"] is True
+
+    unstarred = assert_success(client.delete(f"/api/websites/{website_id}/star").json())
+    assert unstarred["is_starred"] is False
+
+
+def test_star_nonexistent_website(client) -> None:
+    resp = client.post("/api/websites/9999/star")
+    assert resp.status_code == 404
+
+
+# --- Notes CRUD -------------------------------------------------------------
+
+
+def test_note_crud_lifecycle(client, db) -> None:
+    _, website_id = seed_scan_with_result(db)
+
+    created = assert_success(
+        client.post(f"/api/websites/{website_id}/notes", json={"note_text": "Call them"}).json()
+    )
+    note_id = created["id"]
+    assert created["note_text"] == "Call them"
+
+    listed = assert_success(client.get(f"/api/websites/{website_id}/notes").json())
+    assert len(listed) == 1
+
+    updated = assert_success(
+        client.put(f"/api/notes/{note_id}", json={"note_text": "Called, follow up"}).json()
+    )
+    assert updated["note_text"] == "Called, follow up"
+
+    assert client.delete(f"/api/notes/{note_id}").status_code == 200
+    assert assert_success(client.get(f"/api/websites/{website_id}/notes").json()) == []
+
+
+# --- Tags CRUD --------------------------------------------------------------
+
+
+def test_tag_crud_and_assignment(client, db) -> None:
+    _, website_id = seed_scan_with_result(db)
+
+    tag = assert_success(client.post("/api/tags", json={"tag_name": "Hot Lead"}).json())
+    tag_id = tag["id"]
+
+    assert_success(client.post(f"/api/websites/{website_id}/tags", json={"tag_id": tag_id}).json())
+    assigned = assert_success(client.get(f"/api/websites/{website_id}/tags").json())
+    assert {t["tag_name"] for t in assigned} == {"Hot Lead"}
+
+    # Assigning again is idempotent (no duplicate, no error).
+    client.post(f"/api/websites/{website_id}/tags", json={"tag_id": tag_id})
+    again = assert_success(client.get(f"/api/websites/{website_id}/tags").json())
+    assert len(again) == 1
+
+    removed = assert_success(client.delete(f"/api/websites/{website_id}/tags/{tag_id}").json())
+    assert removed == []
+
+
+def test_duplicate_tag_name_conflict(client) -> None:
+    client.post("/api/tags", json={"tag_name": "Unique"})
+    resp = client.post("/api/tags", json={"tag_name": "Unique"})
+    assert resp.status_code == 409
+    assert_error(resp.json())
+
+
+# --- XSS-safe note/tag handling ---------------------------------------------
+
+
+def test_note_with_script_is_stored_and_returned_as_text(client, db) -> None:
+    """A note containing markup is transported as literal JSON text, not HTML."""
+    _, website_id = seed_scan_with_result(db)
+    payload = "<script>alert('xss')</script>"
+
+    created = assert_success(
+        client.post(f"/api/websites/{website_id}/notes", json={"note_text": payload}).json()
+    )
+    # Returned verbatim as data (not stripped, not executed as markup)...
+    assert created["note_text"] == payload
+
+    resp = client.get(f"/api/websites/{website_id}/notes")
+    # ...and the raw HTTP body is JSON-escaped, so the browser's JSON parser
+    # (not its HTML parser) receives it -- no markup boundary is created.
+    assert "<script>" not in resp.text
+    assert "\\u003cscript\\u003e" in resp.text or "<\\/script>" in resp.text
+
+
+def test_tag_with_markup_is_json_escaped(client) -> None:
+    resp = client.post("/api/tags", json={"tag_name": "<b>bold</b>"})
+    assert_success(resp.json())
+    listed = client.get("/api/tags")
+    assert "<b>bold</b>" not in listed.text  # JSON-escaped in the raw body
+
+
+# --- Scan lifecycle ---------------------------------------------------------
+
+
+def test_create_scan_from_csv_upload(client) -> None:
+    csv = b"company,website\nAcme,acme.com\nGamma,gamma.com\n"
+    resp = client.post(
+        "/api/scans",
+        data={"scan_name": "Upload Test"},
+        files={"file": ("domains.csv", io.BytesIO(csv), "text/csv")},
+    )
+    data = assert_success(resp.json())
+    assert data["queued_websites"] == 2
+    assert isinstance(data["scan_id"], int)
+
+
+def test_create_scan_rejects_bad_csv(client) -> None:
+    # No domain column -> CSV engine raises -> 400 error envelope.
+    bad = b"name,age\nAcme,10\n"
+    resp = client.post(
+        "/api/scans",
+        data={"scan_name": "Bad"},
+        files={"file": ("bad.csv", io.BytesIO(bad), "text/csv")},
+    )
+    assert resp.status_code == 400
+    assert_error(resp.json())
+
+
+def test_scan_start_stop_progress(client, db, launcher) -> None:
+    scan = ScanSessionRepository(db).create(scan_name="Runme", total_domains=2)
+    for i in range(2):
+        w = WebsiteRepository(db).create(domain=f"d{i}.com")
+        ScanQueueRepository(db).create(scan.id, w.id)
+
+    # Start
+    started = assert_success(client.post(f"/api/scans/{scan.id}/start").json())
+    assert started["status"] == "processing"
+    assert launcher.started == [scan.id]
+
+    # Starting again while running -> conflict
+    assert client.post(f"/api/scans/{scan.id}/start").status_code == 409
+
+    # Progress reflects queue state
+    progress = assert_success(client.get(f"/api/scans/{scan.id}/progress").json())
+    assert progress["total"] == 2
+    assert progress["remaining"] == 2
+    assert progress["percent_complete"] == 0
+
+    # Stop
+    stopped = assert_success(client.post(f"/api/scans/{scan.id}/stop").json())
+    assert stopped["status"] == "stopping"
+    assert launcher.stopped == [scan.id]
+
+
+def test_start_nonexistent_scan(client) -> None:
+    assert client.post("/api/scans/9999/start").status_code == 404
+
+
+def test_progress_nonexistent_scan(client) -> None:
+    assert client.get("/api/scans/9999/progress").status_code == 404
+
+
+# --- No-auth boundary (single-user local tool) ------------------------------
+
+
+def test_endpoints_require_no_authentication(client, db) -> None:
+    """By design there is no auth layer (single-user local tool); every
+    endpoint is reachable without credentials. This documents that boundary
+    so a future multi-user phase must consciously change it."""
+    _, website_id = seed_scan_with_result(db)
+    for method, path in [
+        ("get", "/api/dashboard"),
+        ("get", f"/api/websites/{website_id}"),
+        ("get", "/api/tags"),
+    ]:
+        resp = getattr(client, method)(path)
+        assert resp.status_code == 200  # no 401/403

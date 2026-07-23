@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from src.database.connection import Database
 from src.database.models import ScanArtifact
@@ -122,11 +122,21 @@ class ScanQueueRunner:
         self._detections = DetectionRepository(db)
         self._artifacts = ScanArtifactRepository(db)
 
-    def run_scan_session(self, scan_session_id: int) -> ScanSessionSummary:
+    def run_scan_session(
+        self,
+        scan_session_id: int,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> ScanSessionSummary:
         """Scan every pending queue item for a session and store the results.
 
         Safe to call again after an interruption: items stranded in
         'processing' are reclaimed, and already-terminal items are skipped.
+
+        ``should_cancel`` is an optional predicate checked at each batch
+        boundary (FR-005 cancel support). When it returns True the run stops
+        cleanly between batches -- never mid-write -- leaving completed work
+        persisted, remaining items still 'pending' (so the scan can be
+        resumed), and the session marked 'cancelled'.
         """
         session = self._sessions.get_by_id(scan_session_id)
         if session is None:
@@ -148,7 +158,12 @@ class ScanQueueRunner:
         # 'pending' set (it becomes completed/failed/blocked), so a fresh
         # limit-N fetch at offset 0 always returns the next unscanned page,
         # and the loop ends when none remain.
+        cancelled = False
         while True:
+            if should_cancel is not None and should_cancel():
+                cancelled = True
+                break
+
             batch = self._queue.list_pending_by_scan(scan_session_id, limit=self._batch_size)
             if not batch:
                 break
@@ -156,9 +171,18 @@ class ScanQueueRunner:
             self._process_batch(scan_session_id, batch)
             self._persist_session_progress(scan_session_id, final=False)
 
-        self._persist_session_progress(scan_session_id, final=True)
-        summary = self._build_summary(scan_session_id)
+        if cancelled:
+            self._sessions.update_status(scan_session_id, status="cancelled")
+            log_with_context(
+                logger,
+                logging.INFO,
+                "scan session cancelled",
+                scan_session_id=scan_session_id,
+            )
+        else:
+            self._persist_session_progress(scan_session_id, final=True)
 
+        summary = self._build_summary(scan_session_id)
         log_with_context(logger, logging.INFO, "scan session finished", **summary.to_dict())
         return summary
 
