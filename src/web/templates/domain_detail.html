@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "components/macros.html" import classification_badge, confidence_badge, star_button %}
+{% set w = detail.website %}
+{% set r = detail.latest_result %}
+{% block title %}{{ w.domain }} — Ads Detector{% endblock %}
+{% block content %}
+  <h1 style="display:flex;align-items:center;gap:10px;">
+    <span id="star-slot">{{ star_button(w) }}</span>
+    {{ w.domain }}
+  </h1>
+
+  {# --- Summary --- #}
+  <div class="panel">
+    <div class="cards">
+      <div class="card">
+        <div class="value">{{ 'Yes' if r and r.ads_detected else 'No' }}</div>
+        <div class="label">Ads detected</div>
+      </div>
+      <div class="card">
+        <div class="value">{{ confidence_badge(r.confidence_level if r else none) }}</div>
+        <div class="label">Confidence</div>
+      </div>
+      <div class="card">
+        <div class="value">{{ r.prospect_score if r and r.prospect_score is not none else '—' }}</div>
+        <div class="label">Prospect score</div>
+      </div>
+      <div class="card">
+        <div class="value">{{ classification_badge(r.classification if r else none) }}</div>
+        <div class="label">Classification</div>
+      </div>
+    </div>
+  </div>
+
+  {# --- Detection evidence --- #}
+  <div class="panel">
+    <h2>Detected technologies</h2>
+    {% if detail.detections %}
+      {% for d in detail.detections %}
+        <div style="border-bottom:1px solid var(--border);padding:10px 0;">
+          <strong>{{ d.platform }}</strong>
+          {% if d.confidence is not none %}<span class="muted">— confidence {{ d.confidence }}</span>{% endif %}
+          <ul style="margin:6px 0 0;">
+            {% for ev in d.evidence %}
+              <li class="evidence">
+                [{{ ev.type }}] {{ ev.matched_value }}
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No advertising technologies detected.</p>
+    {% endif %}
+  </div>
+
+  {# --- Raw artifacts --- #}
+  {% if detail.artifact_summary %}
+    {% set a = detail.artifact_summary %}
+    <div class="panel">
+      <h2>Captured signals</h2>
+      <p class="muted">Final URL: {{ a.final_url or '—' }} · HTTP {{ a.status_code or '—' }}</p>
+      <div class="cards">
+        <div class="card"><div class="value">{{ a.script_count }}</div><div class="label">Scripts</div></div>
+        <div class="card"><div class="value">{{ a.request_count }}</div><div class="label">Network requests</div></div>
+        <div class="card"><div class="value">{{ a.cookie_names|length }}</div><div class="label">Cookies</div></div>
+      </div>
+      {% if a.cookie_names %}
+        <p style="margin-top:10px;"><strong>Cookies:</strong>
+          <span class="taglist">{% for c in a.cookie_names %}<span class="badge platform">{{ c }}</span>{% endfor %}</span>
+        </p>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% set website_id = w.id %}
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;">
+    <div class="panel">
+      <h2>Notes</h2>
+      <div id="notes">{% with notes = detail.notes %}{% include "components/_notes.html" %}{% endwith %}</div>
+    </div>
+    <div class="panel">
+      <h2>Tags</h2>
+      <div id="tags">{% with tags = detail.tags %}{% include "components/_tags.html" %}{% endwith %}</div>
+    </div>
+  </div>
+{% endblock %}

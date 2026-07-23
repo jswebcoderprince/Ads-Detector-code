@@ -1,0 +1,29 @@
+{# Scan progress fragment — polled by HTMX until the scan finishes. #}
+<div id="scan-progress"
+     {% if not finished %}
+       hx-get="/fragments/scans/{{ scan_id }}/progress"
+       hx-trigger="every 2s"
+       hx-swap="outerHTML"
+     {% endif %}>
+  <div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>{{ scan.scan_name }}</strong>
+      <span class="muted">{{ scan.status }}</span>
+    </div>
+    <div class="progressbar" style="margin:12px 0;">
+      <span style="width: {{ percent }}%;"></span>
+    </div>
+    <p><strong>{{ percent }}%</strong> — {{ completed + failed + blocked }} / {{ total }}</p>
+    <div class="cards">
+      <div class="card"><div class="value">{{ completed }}</div><div class="label">Completed</div></div>
+      <div class="card"><div class="value">{{ failed }}</div><div class="label">Failed</div></div>
+      <div class="card"><div class="value">{{ blocked }}</div><div class="label">Blocked</div></div>
+      <div class="card"><div class="value">{{ remaining }}</div><div class="label">Remaining</div></div>
+    </div>
+    {% if finished %}
+      <p style="margin-top:14px;">
+        <a class="btn primary" href="/results?scan_id={{ scan_id }}">View results</a>
+      </p>
+    {% endif %}
+  </div>
+</div>

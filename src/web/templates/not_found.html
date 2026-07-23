@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Not found — Ads Detector{% endblock %}
+{% block content %}
+  <div class="empty">
+    <h1>{{ thing|default('Page') }} not found</h1>
+    <p class="muted">The {{ (thing|default('page'))|lower }} you requested does not exist.</p>
+    <a class="btn" href="/dashboard">Back to dashboard</a>
+  </div>
+{% endblock %}

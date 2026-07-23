@@ -852,6 +852,19 @@ class TagRepository:
         except sqlite3.Error as exc:
             _handle("read tag", "tags", exc)
 
+    def get_by_name(self, tag_name: str) -> Optional[Tag]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute("SELECT * FROM tags WHERE tag_name = ?", (tag_name,)).fetchone()
+                return Tag.from_row(row) if row else None
+        except sqlite3.Error as exc:
+            _handle("read tag", "tags", exc)
+
+    def get_or_create(self, tag_name: str) -> Tag:
+        """Return an existing tag by name, creating it if absent (for the UI)."""
+        existing = self.get_by_name(tag_name)
+        return existing if existing is not None else self.create(tag_name)
+
     def list_all(self) -> list[Tag]:
         try:
             with self._db.connect() as conn:

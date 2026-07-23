@@ -1,0 +1,21 @@
+{# Tags fragment (list + add form). Tag names are autoescaped by Jinja2. #}
+<div class="taglist" style="margin-bottom:10px;">
+  {% for tag in tags %}
+    <span class="badge platform">
+      {{ tag.tag_name }}
+      <a href="#" hx-post="/fragments/websites/{{ website_id }}/tags/{{ tag.id }}/remove"
+         hx-target="#tags" hx-swap="innerHTML"
+         style="color:inherit;margin-left:4px;" title="Remove">×</a>
+    </span>
+  {% else %}
+    <span class="muted">No tags yet.</span>
+  {% endfor %}
+</div>
+
+<form hx-post="/fragments/websites/{{ website_id }}/tags"
+      hx-target="#tags" hx-swap="innerHTML"
+      hx-on::after-request="this.reset()"
+      style="display:flex;gap:8px;">
+  <input type="text" name="tag_name" required placeholder="Add tag…" maxlength="100">
+  <button class="btn" type="submit">Add</button>
+</form>

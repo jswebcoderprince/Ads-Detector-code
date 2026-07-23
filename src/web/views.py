@@ -1,0 +1,351 @@
+"""Server-rendered HTMX frontend routes (Stage B).
+
+Every route reuses the existing services and repositories for all logic and
+passes plain data to Jinja2 templates, which only display it (autoescaped).
+Interactive updates return HTML *fragments* that HTMX swaps into the page:
+
+  - scan progress polling            -> _progress.html
+  - results filter/search/sort/page  -> _results_table.html
+  - star toggle                      -> macros.star_button
+  - add/remove note                  -> _notes.html
+  - add/remove tag                   -> _tags.html
+
+Full-page routes render a complete document; fragment routes render just the
+partial being replaced.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from typing import Optional
+
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from src.csv_processor.exceptions import CSVProcessingError
+from src.csv_processor.processor import CSVProcessor
+from src.csv_processor.session_builder import build_scan_session
+from src.database.repository import (
+    NoteRepository,
+    ScanQueueRepository,
+    ScanSessionRepository,
+    StarRepository,
+    TagRepository,
+    WebsiteRepository,
+)
+from src.services.dashboard import DashboardService
+from src.services.result_query import ResultFilter, ResultQueryService
+from src.services.website_detail import assemble_website_detail
+
+router = APIRouter(tags=["web"])
+
+PLATFORM_CHOICES = [
+    "Google Ads",
+    "Google Analytics",
+    "Meta Pixel",
+    "TikTok Pixel",
+    "Microsoft Advertising",
+    "LinkedIn Insight Tag",
+    "Pinterest Tag",
+    "Snap Pixel",
+]
+
+
+def _db(request: Request):
+    return request.app.state.db
+
+
+def _config(request: Request):
+    return request.app.state.config
+
+
+def _render(request: Request, template: str, status_code: int = 200, **ctx) -> HTMLResponse:
+    templates = request.app.state.templates
+    # Starlette's current signature is TemplateResponse(request, name, context).
+    return templates.TemplateResponse(request, template, {**ctx}, status_code=status_code)
+
+
+# --- Dashboard --------------------------------------------------------------
+
+
+@router.get("/", response_class=HTMLResponse)
+def home() -> RedirectResponse:
+    return RedirectResponse(url="/dashboard", status_code=302)
+
+
+@router.get("/dashboard", response_class=HTMLResponse)
+def dashboard(request: Request) -> HTMLResponse:
+    service = DashboardService(_db(request))
+    data = service.summary()
+    active = service.active_scan()
+    return _render(
+        request,
+        "dashboard.html",
+        active="dashboard",
+        data=data,
+        active_scan=active,
+    )
+
+
+# --- CSV upload / scan creation ---------------------------------------------
+
+
+@router.get("/upload", response_class=HTMLResponse)
+def upload_form(request: Request) -> HTMLResponse:
+    return _render(request, "upload.html", active="upload")
+
+
+@router.post("/upload", response_class=HTMLResponse)
+async def upload_submit(
+    request: Request,
+    scan_name: str = Form(...),
+    file: UploadFile = File(...),
+) -> HTMLResponse:
+    db = _db(request)
+    config = _config(request)
+    contents = await file.read()
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".csv", mode="wb") as tmp:
+            tmp.write(contents)
+            tmp_path = tmp.name
+        processor = CSVProcessor(
+            max_file_size_mb=config.csv_max_file_size_mb, max_rows=config.csv_max_rows
+        )
+        try:
+            result = processor.process(tmp_path)
+        except CSVProcessingError as exc:
+            return _render(
+                request, "upload.html", active="upload", error=str(exc), scan_name=scan_name
+            )
+        build = build_scan_session(db, result, scan_name=scan_name)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+    # On success, go to the scan progress page (scan is created; user starts it).
+    return RedirectResponse(url=f"/scans/{build.scan_session_id}/progress", status_code=303)
+
+
+# --- Scan progress ----------------------------------------------------------
+
+
+def _progress_context(request: Request, scan_id: int) -> Optional[dict]:
+    db = _db(request)
+    scan = ScanSessionRepository(db).get_by_id(scan_id)
+    if scan is None:
+        return None
+    counts = ScanQueueRepository(db).count_by_status(scan_id)
+    total = sum(counts.values())
+    completed = counts.get("completed", 0)
+    failed = counts.get("failed", 0)
+    blocked = counts.get("blocked", 0)
+    pending = counts.get("pending", 0)
+    processing = counts.get("processing", 0)
+    done = completed + failed + blocked
+    return {
+        "scan": scan,
+        "total": total,
+        "completed": completed,
+        "failed": failed,
+        "blocked": blocked,
+        "remaining": pending + processing,
+        "percent": round((done / total) * 100) if total else 0,
+        "finished": scan.status in ("completed", "cancelled") or (total > 0 and done >= total),
+    }
+
+
+@router.get("/scans/{scan_id}/progress", response_class=HTMLResponse)
+def scan_progress_page(request: Request, scan_id: int) -> HTMLResponse:
+    ctx = _progress_context(request, scan_id)
+    if ctx is None:
+        return _render(request, "not_found.html", status_code=404, thing="Scan")
+    return _render(request, "scan_progress.html", active="", scan_id=scan_id, **ctx)
+
+
+@router.get("/fragments/scans/{scan_id}/progress", response_class=HTMLResponse)
+def scan_progress_fragment(request: Request, scan_id: int) -> HTMLResponse:
+    ctx = _progress_context(request, scan_id)
+    if ctx is None:
+        return HTMLResponse("", status_code=404)
+    return _render(request, "components/_progress.html", scan_id=scan_id, **ctx)
+
+
+# --- Results table ----------------------------------------------------------
+
+
+def _build_filter(
+    scan_id: int,
+    search: Optional[str],
+    sort: Optional[str],
+    page: int,
+    ads_detected: Optional[str],
+    starred: Optional[str],
+    confidence: list[str],
+    platforms: list[str],
+    min_score: Optional[int],
+    max_score: Optional[int],
+) -> ResultFilter:
+    return ResultFilter(
+        scan_id=scan_id,
+        search=search or None,
+        ads_detected=True if ads_detected == "on" else None,
+        starred=True if starred == "on" else None,
+        confidence_levels=[c for c in confidence if c],
+        platforms=[p for p in platforms if p],
+        min_prospect_score=min_score,
+        max_prospect_score=max_score,
+        sort=sort or None,
+        page=page,
+        page_size=25,
+    )
+
+
+def _results_context(request: Request, result_filter: ResultFilter) -> dict:
+    page = ResultQueryService(_db(request)).query(result_filter)
+    return {"page_data": page, "filter": result_filter}
+
+
+@router.get("/results", response_class=HTMLResponse)
+def results_page(
+    request: Request,
+    scan_id: int = Query(...),
+    search: Optional[str] = Query(None),
+    sort: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    ads_detected: Optional[str] = Query(None),
+    starred: Optional[str] = Query(None),
+    confidence: list[str] = Query(default_factory=list),
+    platforms: list[str] = Query(default_factory=list),
+    min_score: Optional[int] = Query(None, ge=0, le=100),
+    max_score: Optional[int] = Query(None, ge=0, le=100),
+) -> HTMLResponse:
+    db = _db(request)
+    scan = ScanSessionRepository(db).get_by_id(scan_id)
+    if scan is None:
+        return _render(request, "not_found.html", status_code=404, thing="Scan")
+    result_filter = _build_filter(
+        scan_id,
+        search,
+        sort,
+        page,
+        ads_detected,
+        starred,
+        confidence,
+        platforms,
+        min_score,
+        max_score,
+    )
+    ctx = _results_context(request, result_filter)
+    return _render(
+        request,
+        "results.html",
+        active="results",
+        scan=scan,
+        scan_id=scan_id,
+        platform_choices=PLATFORM_CHOICES,
+        **ctx,
+    )
+
+
+@router.get("/fragments/results", response_class=HTMLResponse)
+def results_fragment(
+    request: Request,
+    scan_id: int = Query(...),
+    search: Optional[str] = Query(None),
+    sort: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    ads_detected: Optional[str] = Query(None),
+    starred: Optional[str] = Query(None),
+    confidence: list[str] = Query(default_factory=list),
+    platforms: list[str] = Query(default_factory=list),
+    min_score: Optional[int] = Query(None, ge=0, le=100),
+    max_score: Optional[int] = Query(None, ge=0, le=100),
+) -> HTMLResponse:
+    result_filter = _build_filter(
+        scan_id,
+        search,
+        sort,
+        page,
+        ads_detected,
+        starred,
+        confidence,
+        platforms,
+        min_score,
+        max_score,
+    )
+    ctx = _results_context(request, result_filter)
+    return _render(request, "components/_results_table.html", scan_id=scan_id, **ctx)
+
+
+# --- Domain detail ----------------------------------------------------------
+
+
+@router.get("/websites/{website_id}", response_class=HTMLResponse)
+def website_detail_page(request: Request, website_id: int) -> HTMLResponse:
+    detail = assemble_website_detail(_db(request), website_id)
+    if detail is None:
+        return _render(request, "not_found.html", status_code=404, thing="Website")
+    return _render(request, "domain_detail.html", active="", detail=detail)
+
+
+# --- Star toggle fragment ---------------------------------------------------
+
+
+@router.post("/fragments/websites/{website_id}/star", response_class=HTMLResponse)
+def toggle_star(request: Request, website_id: int) -> HTMLResponse:
+    db = _db(request)
+    stars = StarRepository(db)
+    website = WebsiteRepository(db).get_by_id(website_id)
+    if website is None:
+        return HTMLResponse("", status_code=404)
+    website = stars.unstar(website_id) if website.is_starred else stars.star(website_id)
+    return _render(request, "components/_star.html", website=website)
+
+
+# --- Notes fragments --------------------------------------------------------
+
+
+def _notes_response(request: Request, website_id: int) -> HTMLResponse:
+    notes = NoteRepository(_db(request)).list_by_website(website_id)
+    return _render(request, "components/_notes.html", notes=notes, website_id=website_id)
+
+
+@router.post("/fragments/websites/{website_id}/notes", response_class=HTMLResponse)
+def add_note(request: Request, website_id: int, note_text: str = Form(...)) -> HTMLResponse:
+    text = note_text.strip()
+    if text:
+        NoteRepository(_db(request)).create(website_id=website_id, note_text=text)
+    return _notes_response(request, website_id)
+
+
+@router.post("/fragments/websites/{website_id}/notes/{note_id}/delete", response_class=HTMLResponse)
+def delete_note(request: Request, website_id: int, note_id: int) -> HTMLResponse:
+    NoteRepository(_db(request)).delete(note_id)
+    return _notes_response(request, website_id)
+
+
+# --- Tags fragments ---------------------------------------------------------
+
+
+def _tags_response(request: Request, website_id: int) -> HTMLResponse:
+    tags = TagRepository(_db(request)).list_for_website(website_id)
+    return _render(request, "components/_tags.html", tags=tags, website_id=website_id)
+
+
+@router.post("/fragments/websites/{website_id}/tags", response_class=HTMLResponse)
+def add_tag(request: Request, website_id: int, tag_name: str = Form(...)) -> HTMLResponse:
+    name = tag_name.strip()
+    if name:
+        repo = TagRepository(_db(request))
+        tag = repo.get_or_create(name)
+        repo.assign_to_website(website_id, tag.id)
+    return _tags_response(request, website_id)
+
+
+@router.post("/fragments/websites/{website_id}/tags/{tag_id}/remove", response_class=HTMLResponse)
+def remove_tag(request: Request, website_id: int, tag_id: int) -> HTMLResponse:
+    TagRepository(_db(request)).remove_from_website(website_id, tag_id)
+    return _tags_response(request, website_id)

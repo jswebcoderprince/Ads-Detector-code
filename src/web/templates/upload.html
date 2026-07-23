@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Upload — Ads Detector{% endblock %}
+{% block content %}
+  <h1>Upload domains</h1>
+
+  {% if error %}
+    <div class="flash error">{{ error }}</div>
+  {% endif %}
+
+  <div class="panel">
+    <p class="muted">Upload a CSV containing a column of website domains. Invalid rows and
+       duplicates are reported and excluded automatically.</p>
+    <form action="/upload" method="post" enctype="multipart/form-data">
+      <p>
+        <label>Scan name<br>
+          <input type="text" name="scan_name" required maxlength="200"
+                 value="{{ scan_name|default('') }}" placeholder="e.g. USA Roofing Campaign">
+        </label>
+      </p>
+      <p>
+        <label>CSV file<br>
+          <input type="file" name="file" accept=".csv" required>
+        </label>
+      </p>
+      <button class="btn primary" type="submit">Create scan</button>
+    </form>
+  </div>
+{% endblock %}

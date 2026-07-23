@@ -1,0 +1,51 @@
+{# Results table fragment — swapped by HTMX on filter/search/sort/paginate. #}
+{% from "components/macros.html" import classification_badge, confidence_badge, platform_badges, star_button %}
+<div id="results-table">
+  <p class="muted">Matching results: <strong>{{ page_data.total }}</strong></p>
+
+  {% if page_data.rows %}
+    <table>
+      <thead>
+        <tr>
+          <th></th><th>Domain</th><th>Ads</th><th>Platforms</th>
+          <th>Confidence</th><th>Prospect</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in page_data.rows %}
+          <tr>
+            <td>
+              <button class="star {{ 'on' if row.is_starred }}"
+                      hx-post="/fragments/websites/{{ row.website_id }}/star"
+                      hx-swap="outerHTML"
+                      title="Toggle star">{{ '★' if row.is_starred else '☆' }}</button>
+            </td>
+            <td><a href="/websites/{{ row.website_id }}">{{ row.domain }}</a></td>
+            <td>{{ 'Yes' if row.ads_detected else 'No' }}</td>
+            <td>{{ platform_badges(row.platforms) }}</td>
+            <td>{{ confidence_badge(row.confidence_level) }}</td>
+            <td>
+              {% if row.prospect_score is not none %}
+                {{ row.prospect_score }} {{ classification_badge(row.classification) }}
+              {% else %}<span class="muted">—</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="pagination">
+      {% if page_data.page > 1 %}
+        <button class="btn" hx-get="/fragments/results?page={{ page_data.page - 1 }}"
+                hx-include="#filter-form" hx-target="#results-table" hx-swap="outerHTML">Previous</button>
+      {% endif %}
+      <span class="muted">Page {{ page_data.page }} of {{ page_data.total_pages }}</span>
+      {% if page_data.page < page_data.total_pages %}
+        <button class="btn" hx-get="/fragments/results?page={{ page_data.page + 1 }}"
+                hx-include="#filter-form" hx-target="#results-table" hx-swap="outerHTML">Next</button>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="empty">No websites match your selected filters.</div>
+  {% endif %}
+</div>

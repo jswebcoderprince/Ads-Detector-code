@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Ads Detector{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script src="/static/js/htmx.min.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">Ads Detector</span>
+    <nav>
+      {% set nav = active|default('') %}
+      <a href="/dashboard" class="{{ 'active' if nav == 'dashboard' }}">Dashboard</a>
+      <a href="/upload" class="{{ 'active' if nav == 'upload' }}">Upload</a>
+      {% if scan_id %}
+        <a href="/results?scan_id={{ scan_id }}" class="{{ 'active' if nav == 'results' }}">Results</a>
+      {% endif %}
+    </nav>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

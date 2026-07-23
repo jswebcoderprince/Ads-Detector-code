@@ -1,0 +1,32 @@
+{# Reusable display macros. Presentation only -- no business logic. #}
+
+{% macro classification_badge(value) %}
+  {% if value %}
+    <span class="badge {{ value|lower }}">{{ value }}</span>
+  {% else %}
+    <span class="muted">—</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro confidence_badge(level) %}
+  {% if level %}
+    <span class="badge {{ level|lower }}">{{ level }}</span>
+  {% else %}
+    <span class="muted">—</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro platform_badges(platforms) %}
+  <span class="taglist">
+    {% for p in platforms %}<span class="badge platform">{{ p }}</span>{% else %}<span class="muted">—</span>{% endfor %}
+  </span>
+{% endmacro %}
+
+{% macro star_button(website) %}
+  <button class="star {{ 'on' if website.is_starred }}"
+          hx-post="/fragments/websites/{{ website.id }}/star"
+          hx-swap="outerHTML"
+          title="{{ 'Unstar' if website.is_starred else 'Star' }}">
+    {{ '★' if website.is_starred else '☆' }}
+  </button>
+{% endmacro %}

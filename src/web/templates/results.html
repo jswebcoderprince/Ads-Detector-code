@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Results — Ads Detector{% endblock %}
+{% block content %}
+  <h1>Results — {{ scan.scan_name }}</h1>
+
+  <div class="panel">
+    <form id="filter-form" class="filters"
+          hx-get="/fragments/results" hx-target="#results-table" hx-swap="outerHTML"
+          hx-trigger="submit, change, keyup delay:400ms from:input[name='search']">
+      <input type="hidden" name="scan_id" value="{{ scan_id }}">
+
+      <label>Search
+        <input type="text" name="search" placeholder="domain…" value="{{ filter.search or '' }}">
+      </label>
+
+      <label>Sort
+        <select name="sort">
+          {% set current = filter.sort or 'prospect_score' %}
+          <option value="prospect_score" {{ 'selected' if current == 'prospect_score' }}>Prospect score</option>
+          <option value="confidence" {{ 'selected' if current == 'confidence' }}>Confidence</option>
+          <option value="domain" {{ 'selected' if current == 'domain' }}>Domain (A–Z)</option>
+          <option value="scan_date" {{ 'selected' if current == 'scan_date' }}>Scan date</option>
+        </select>
+      </label>
+
+      <label>Min score
+        <input type="number" name="min_score" min="0" max="100" style="width:80px"
+               value="{{ filter.min_prospect_score if filter.min_prospect_score is not none else '' }}">
+      </label>
+
+      <label>Platform
+        <select name="platforms">
+          <option value="">Any</option>
+          {% for p in platform_choices %}
+            <option value="{{ p }}" {{ 'selected' if p in filter.platforms }}>{{ p }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label style="flex-direction:row;align-items:center;gap:6px;">
+        <input type="checkbox" name="ads_detected" {{ 'checked' if filter.ads_detected }}> Ads only
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:6px;">
+        <input type="checkbox" name="starred" {{ 'checked' if filter.starred }}> Starred
+      </label>
+
+      <fieldset style="border:none;padding:0;display:flex;gap:10px;align-items:center;">
+        {% for level in ['High', 'Medium', 'Low'] %}
+          <label style="flex-direction:row;align-items:center;gap:4px;">
+            <input type="checkbox" name="confidence" value="{{ level }}"
+                   {{ 'checked' if level in filter.confidence_levels }}> {{ level }}
+          </label>
+        {% endfor %}
+      </fieldset>
+
+      <button class="btn" type="submit">Apply</button>
+    </form>
+  </div>
+
+  {% include "components/_results_table.html" %}
+{% endblock %}
