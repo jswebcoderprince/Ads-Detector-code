@@ -39,6 +39,7 @@ from src.database.repository import (
 from src.services.backup import BackupError, BackupService
 from src.services.dashboard import DashboardService
 from src.services.export import ExportService
+from src.services.notifications import NotificationService
 from src.services.result_query import ResultFilter, ResultQueryService
 from src.services.scan_history import ScanHistoryService
 from src.services.settings import SettingsService, SettingValidationError
@@ -104,6 +105,47 @@ def dashboard_search(request: Request, q: str = Query("")) -> HTMLResponse:
     term = q.strip()
     results = WebsiteRepository(_db(request)).search(term) if term else []
     return _render(request, "components/_search_results.html", results=results, term=term)
+
+
+# --- Notifications (Phase 5, Track A) ---------------------------------------
+
+
+def _notifications_response(request: Request) -> HTMLResponse:
+    service = NotificationService(_db(request))
+    return _render(
+        request,
+        "components/_notifications.html",
+        notifications=service.list(),
+        unread=service.unread_count(),
+    )
+
+
+@router.get("/fragments/notifications", response_class=HTMLResponse)
+def notifications_panel(request: Request) -> HTMLResponse:
+    """The notification list panel (opened from the bell)."""
+    return _notifications_response(request)
+
+
+@router.get("/fragments/notifications/badge", response_class=HTMLResponse)
+def notifications_badge(request: Request) -> HTMLResponse:
+    """Just the unread-count badge; polled by the bell to stay current."""
+    return _render(
+        request,
+        "components/_notification_badge.html",
+        unread=NotificationService(_db(request)).unread_count(),
+    )
+
+
+@router.post("/fragments/notifications/{notification_id}/read", response_class=HTMLResponse)
+def notifications_mark_read(request: Request, notification_id: int) -> HTMLResponse:
+    NotificationService(_db(request)).mark_read(notification_id)
+    return _notifications_response(request)
+
+
+@router.post("/fragments/notifications/{notification_id}/delete", response_class=HTMLResponse)
+def notifications_delete(request: Request, notification_id: int) -> HTMLResponse:
+    NotificationService(_db(request)).delete(notification_id)
+    return _notifications_response(request)
 
 
 @router.get("/fragments/dashboard/live", response_class=HTMLResponse)

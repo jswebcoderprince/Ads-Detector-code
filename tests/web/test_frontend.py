@@ -167,6 +167,77 @@ def test_dashboard_live_fragment_stops_when_scan_finishes(client, db) -> None:
     assert 'hx-trigger="every 3s"' not in idle
 
 
+# --- Notifications (Phase 5, Track A) ---------------------------------------
+
+
+def _seed_notification(db, title="Scan completed", message="'Camp' done.", type="success"):
+    from src.services.notifications import NotificationService
+
+    svc = NotificationService(db)
+    if type == "error":
+        return svc.notify_scan_failed(title, failed=1, total=1)
+    return svc.notify_scan_completed("Camp", completed=1, failed=0, total=1)
+
+
+def test_base_layout_has_notification_bell(client) -> None:
+    html = client.get("/dashboard").text
+    assert "notif-bell" in html
+    assert "/fragments/notifications/badge" in html
+    assert 'id="notif-panel"' in html
+
+
+def test_notification_badge_shows_unread_count(client, db) -> None:
+    _seed_notification(db)
+    _seed_notification(db)
+    frag = client.get("/fragments/notifications/badge").text
+    assert "2" in frag
+    assert "notif-badge" in frag
+
+
+def test_notification_badge_empty_when_none_unread(client) -> None:
+    frag = client.get("/fragments/notifications/badge").text
+    assert "notif-badge" not in frag  # nothing rendered when zero unread
+
+
+def test_notification_panel_lists_items(client, db) -> None:
+    _seed_notification(db)
+    frag = client.get("/fragments/notifications").text
+    assert "Scan completed" in frag
+    assert "Notifications" in frag
+
+
+def test_notification_panel_empty_state(client) -> None:
+    frag = client.get("/fragments/notifications").text
+    assert "No notifications yet" in frag
+
+
+def test_mark_read_fragment_updates_unread(client, db) -> None:
+    n = _seed_notification(db)
+    resp = client.post(f"/fragments/notifications/{n.id}/read")
+    assert resp.status_code == 200
+    assert "0 unread" in resp.text
+    # badge now empty
+    assert "notif-badge" not in client.get("/fragments/notifications/badge").text
+
+
+def test_delete_notification_fragment(client, db) -> None:
+    n = _seed_notification(db)
+    resp = client.post(f"/fragments/notifications/{n.id}/delete")
+    assert resp.status_code == 200
+    assert "No notifications yet" in resp.text
+
+
+def test_notification_message_is_escaped(client, db) -> None:
+    from src.services.notifications import NotificationService
+
+    NotificationService(db).notify_scan_completed(
+        "<script>alert(1)</script>", completed=1, failed=0, total=1
+    )
+    frag = client.get("/fragments/notifications").text
+    assert "<script>alert(1)</script>" not in frag
+    assert "&lt;script&gt;" in frag
+
+
 # --- Upload -----------------------------------------------------------------
 
 

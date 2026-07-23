@@ -1,0 +1,40 @@
+{# Notification list panel (swapped into #notif-panel). Title/message are
+   autoescaped by Jinja2, so notification text can never render as live markup.
+   Mark-read and delete re-render this same panel. #}
+<div id="notif-panel-inner" class="notif-list">
+  <div class="notif-list-head">
+    <strong>Notifications</strong>
+    <span class="muted">{{ unread }} unread</span>
+  </div>
+  {% if notifications %}
+    <ul style="list-style:none;padding:0;margin:0;">
+      {% for n in notifications %}
+        <li class="notif-item {{ 'unread' if not n.is_read }}"
+            style="border-bottom:1px solid var(--border);padding:8px 0;">
+          <div style="display:flex;justify-content:space-between;gap:10px;align-items:start;">
+            <div>
+              <div>
+                <span class="badge {{ 'high' if n.type == 'success' else 'hot' if n.type == 'error' else 'medium' }}">{{ n.type }}</span>
+                <strong>{{ n.title }}</strong>
+              </div>
+              <div class="muted">{{ n.message }}</div>
+              <div class="muted" style="font-size:.75rem;">{{ n.created_at }}</div>
+            </div>
+            <span style="display:flex;gap:6px;flex-shrink:0;">
+              {% if not n.is_read %}
+                <button class="btn"
+                        hx-post="/fragments/notifications/{{ n.id }}/read"
+                        hx-target="#notif-panel" hx-swap="innerHTML">Mark read</button>
+              {% endif %}
+              <button class="btn"
+                      hx-post="/fragments/notifications/{{ n.id }}/delete"
+                      hx-target="#notif-panel" hx-swap="innerHTML">Delete</button>
+            </span>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted" style="margin:8px 0 0;">No notifications yet.</p>
+  {% endif %}
+</div>

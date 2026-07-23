@@ -1,0 +1,3 @@
+{# Unread-count badge for the notification bell. Empty when nothing is unread
+   so no "0" shows. Polled by the bell to stay current. #}
+{% if unread %}<span class="notif-badge">{{ unread }}</span>{% endif %}

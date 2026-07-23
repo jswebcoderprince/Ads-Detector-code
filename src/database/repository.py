@@ -35,6 +35,7 @@ from src.database.models import (
     Detection,
     Export,
     Note,
+    Notification,
     ScanArtifact,
     ScanQueueItem,
     ScanResult,
@@ -1044,6 +1045,85 @@ class ExportRepository:
                 return [Export.from_row(row) for row in rows]
         except sqlite3.Error as exc:
             _handle("list export records", "exports", exc)
+
+
+class NotificationRepository:
+    """CRUD operations for the ``notifications`` table (Phase 5, Track A).
+
+    Wires the previously-unused ``notifications`` table (present in the base
+    schema since Phase 1). Mirrors the other repositories: bound parameters
+    only, ``_handle`` for error wrapping, and ``from_row`` for row mapping.
+    Notifications are application-wide (not scoped to a website or scan), so
+    ``list_all`` returns them newest-first for the global bell/inbox.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(self, title: str, message: str, type: str) -> Notification:
+        try:
+            with self._db.connect() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO notifications (title, message, type) VALUES (?, ?, ?)",
+                    (title, message, type),
+                )
+                conn.commit()
+                return self.get_by_id(cursor.lastrowid)  # type: ignore[arg-type]
+        except sqlite3.Error as exc:
+            _handle("create notification", "notifications", exc)
+
+    def get_by_id(self, notification_id: int) -> Optional[Notification]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM notifications WHERE id = ?", (notification_id,)
+                ).fetchone()
+                return Notification.from_row(row) if row else None
+        except sqlite3.Error as exc:
+            _handle("read notification", "notifications", exc)
+
+    def list_all(self, limit: int = 100, offset: int = 0) -> list[Notification]:
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM notifications ORDER BY created_at DESC, id DESC "
+                    "LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
+                return [Notification.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list notifications", "notifications", exc)
+
+    def unread_count(self) -> int:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM notifications WHERE is_read = 0"
+                ).fetchone()
+                return int(row["n"])
+        except sqlite3.Error as exc:
+            _handle("count unread notifications", "notifications", exc)
+
+    def mark_read(self, notification_id: int) -> Optional[Notification]:
+        """Mark one notification read (idempotent); returns the updated row."""
+        try:
+            with self._db.connect() as conn:
+                conn.execute(
+                    "UPDATE notifications SET is_read = 1 WHERE id = ?",
+                    (notification_id,),
+                )
+                conn.commit()
+                return self.get_by_id(notification_id)
+        except sqlite3.Error as exc:
+            _handle("mark notification read", "notifications", exc)
+
+    def delete(self, notification_id: int) -> None:
+        try:
+            with self._db.connect() as conn:
+                conn.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+                conn.commit()
+        except sqlite3.Error as exc:
+            _handle("delete notification", "notifications", exc)
 
 
 class SettingRepository:

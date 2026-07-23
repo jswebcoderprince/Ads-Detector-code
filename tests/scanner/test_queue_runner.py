@@ -103,6 +103,72 @@ def seed_session(db: Database, domains: list[str]) -> tuple[int, dict[str, int]]
     return session.id, website_ids  # type: ignore[return-value]
 
 
+def blocked_outcome(domain: str) -> ScanOutcome:
+    return ScanOutcome(domain=domain, status=STATUS_BLOCKED, error_message="blocked")
+
+
+# --- Notification trigger on completion (Phase 5, Track A) -------------------
+
+
+def test_completion_emits_scan_completed_notification(db: Database, engine) -> None:
+    from src.database.repository import NotificationRepository
+    from src.services.notifications import NotificationService
+
+    scan_id, _ = seed_session(db, ["shop.example"])
+    scanner = StubScanner({"shop.example": meta_pixel_outcome("shop.example")})
+
+    ScanQueueRunner(db, scanner, engine, notifier=NotificationService(db)).run_scan_session(scan_id)
+
+    notes = NotificationRepository(db).list_all()
+    assert len(notes) == 1
+    assert notes[0].type == "success"
+    assert notes[0].title == "Scan completed"
+    assert "Test Scan" in notes[0].message
+
+
+def test_all_failed_emits_scan_failed_notification(db: Database, engine) -> None:
+    from src.database.repository import NotificationRepository
+    from src.services.notifications import NotificationService
+
+    scan_id, _ = seed_session(db, ["broken.example"])
+    # not scripted -> StubScanner returns a failed outcome for this domain
+    scanner = StubScanner({})
+
+    ScanQueueRunner(db, scanner, engine, notifier=NotificationService(db)).run_scan_session(scan_id)
+
+    notes = NotificationRepository(db).list_all()
+    assert len(notes) == 1
+    assert notes[0].type == "error"
+    assert notes[0].title == "Scan failed"
+
+
+def test_no_notifier_means_no_notifications(db: Database, engine) -> None:
+    from src.database.repository import NotificationRepository
+
+    scan_id, _ = seed_session(db, ["shop.example"])
+    scanner = StubScanner({"shop.example": meta_pixel_outcome("shop.example")})
+
+    # Default runner (no notifier) must not create notifications.
+    ScanQueueRunner(db, scanner, engine).run_scan_session(scan_id)
+    assert NotificationRepository(db).list_all() == []
+
+
+def test_cancelled_scan_emits_no_notification(db: Database, engine) -> None:
+    from src.database.repository import NotificationRepository
+    from src.services.notifications import NotificationService
+
+    scan_id, _ = seed_session(db, ["a.example", "b.example"])
+    scanner = StubScanner(
+        {"a.example": clean_outcome("a.example"), "b.example": clean_outcome("b.example")}
+    )
+
+    # Cancel immediately: the run stops before finishing -> no notification.
+    ScanQueueRunner(db, scanner, engine, notifier=NotificationService(db)).run_scan_session(
+        scan_id, should_cancel=lambda: True
+    )
+    assert NotificationRepository(db).list_all() == []
+
+
 def test_full_pipeline_stores_detections_and_results(db: Database, engine) -> None:
     scan_id, website_ids = seed_session(db, ["shop.example"])
     scanner = StubScanner({"shop.example": meta_pixel_outcome("shop.example")})

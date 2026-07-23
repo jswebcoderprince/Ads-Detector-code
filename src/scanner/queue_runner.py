@@ -34,7 +34,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Callable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Optional, Sequence
+
+if TYPE_CHECKING:  # typing only -- avoids a scanner -> services import cycle
+    from src.services.notifications import NotificationService
 
 from src.database.connection import Database
 from src.database.models import ScanArtifact
@@ -109,11 +112,16 @@ class ScanQueueRunner:
         scanner: WebsiteScanner,
         engine: DetectionEngine,
         batch_size: int = DEFAULT_BATCH_SIZE,
+        notifier: Optional["NotificationService"] = None,
     ) -> None:
         self._db = db
         self._scanner = scanner
         self._engine = engine
         self._batch_size = max(1, batch_size)
+        # Optional: emits a completion/failure notification when a run finishes.
+        # None (the default) disables notifications, so existing runner tests
+        # and the fake launcher are unaffected.
+        self._notifier = notifier
 
         self._websites = WebsiteRepository(db)
         self._queue = ScanQueueRepository(db)
@@ -184,6 +192,18 @@ class ScanQueueRunner:
 
         summary = self._build_summary(scan_session_id)
         log_with_context(logger, logging.INFO, "scan session finished", **summary.to_dict())
+
+        # Notify only for genuinely finished scans (a cancelled run is not a
+        # completion or a failure, so it produces no notification). Blocked
+        # domains count as failures, matching the session's failed_domains.
+        if not cancelled and self._notifier is not None:
+            self._notifier.notify_scan_finished(
+                session.scan_name,
+                completed=summary.completed,
+                failed=summary.failed + summary.blocked,
+                total=summary.total,
+            )
+
         return summary
 
     def _process_batch(self, scan_session_id: int, batch) -> None:
@@ -461,6 +481,7 @@ def build_runner(
     """
     from src.detection.ruleset import load_ruleset
     from src.detection.scoring import ConfidenceThresholds
+    from src.services.notifications import NotificationService
 
     thresholds = ConfidenceThresholds(
         **{
@@ -478,7 +499,13 @@ def build_runner(
         allow_http_fallback=allow_http_fallback,
     )
 
-    return ScanQueueRunner(db=db, scanner=scanner, engine=engine, batch_size=batch_size)
+    return ScanQueueRunner(
+        db=db,
+        scanner=scanner,
+        engine=engine,
+        batch_size=batch_size,
+        notifier=NotificationService(db),
+    )
 
 
 def summarize(outcomes: Sequence[ScanOutcome]) -> dict[str, int]:

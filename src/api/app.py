@@ -27,6 +27,7 @@ from src.api.routers import (
     dashboard,
     export,
     notes,
+    notifications,
     results,
     scans,
     settings,
@@ -119,7 +120,18 @@ def create_app(
     app.state.config = config
     app.state.scan_launcher = scan_launcher
 
-    for module in (dashboard, results, websites, scans, notes, tags, export, settings, backup):
+    for module in (
+        dashboard,
+        results,
+        websites,
+        scans,
+        notes,
+        tags,
+        export,
+        settings,
+        backup,
+        notifications,
+    ):
         app.include_router(module.router)
 
     _install_error_handlers(app)
