@@ -368,3 +368,50 @@ def test_filter_by_tag_via_api(client, db) -> None:
     data = assert_success(resp.json())
     assert {r["domain"] for r in data["results"]} == {"tagged.com"}
     assert data["matching_results"] == 1
+
+
+# --- Export (FR-013 / FR-020) -----------------------------------------------
+
+
+def test_export_returns_csv_download(client, db) -> None:
+    scan = ScanSessionRepository(db).create(scan_name="Exp", total_domains=0)
+    for d in ("a.com", "b.com"):
+        w = WebsiteRepository(db).create(domain=d)
+        ScanResultRepository(db).create(website_id=w.id, scan_id=scan.id, ads_detected=True)
+
+    resp = client.post("/api/export", json={"scan_id": scan.id})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert "attachment" in resp.headers["content-disposition"]
+    assert ".csv" in resp.headers["content-disposition"]
+    body = resp.text
+    assert "domain" in body.splitlines()[0]  # header
+    assert "a.com" in body and "b.com" in body
+
+
+def test_export_honors_filter_via_api(client, db) -> None:
+    from src.database.repository import TagRepository
+
+    scan = ScanSessionRepository(db).create(scan_name="ExpF", total_domains=0)
+    tagged = WebsiteRepository(db).create(domain="tagged.com")
+    plain = WebsiteRepository(db).create(domain="plain.com")
+    for wid in (tagged.id, plain.id):
+        ScanResultRepository(db).create(website_id=wid, scan_id=scan.id, ads_detected=True)
+    tag = TagRepository(db).create("Hot Lead")
+    TagRepository(db).assign_to_website(tagged.id, tag.id)
+
+    resp = client.post("/api/export", json={"scan_id": scan.id, "tag_ids": [tag.id]})
+    body = resp.text
+    assert "tagged.com" in body and "plain.com" not in body
+
+
+def test_export_history_endpoint(client, db) -> None:
+    scan = ScanSessionRepository(db).create(scan_name="Hist", total_domains=0)
+    w = WebsiteRepository(db).create(domain="a.com")
+    ScanResultRepository(db).create(website_id=w.id, scan_id=scan.id, ads_detected=True)
+
+    client.post("/api/export", json={"scan_id": scan.id})  # generates history
+    data = assert_success(client.get("/api/exports").json())
+    assert len(data) == 1
+    assert data[0]["export_type"] == "csv"
+    assert data[0]["record_count"] == 1

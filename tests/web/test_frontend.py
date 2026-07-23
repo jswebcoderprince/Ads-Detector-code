@@ -544,3 +544,44 @@ def test_tag_name_with_markup_is_escaped_in_filter(client, db) -> None:
     html = client.get(f"/results?scan_id={scan}").text
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" in html
+
+
+# --- Export UI + download (FR-013 / FR-020) ---------------------------------
+
+
+def test_results_page_shows_export_link_with_filter(client, db) -> None:
+    scan = make_scan(db, "ExpUI")
+    seed_result(db, scan, "shop.com", confidence_level="High")
+    html = client.get(f"/results?scan_id={scan}&confidence=High").text
+    assert "Export CSV" in html
+    # The export link carries the active filter.
+    assert "/export?" in html
+    assert "confidence=High" in html
+
+
+def test_no_export_link_when_no_results(client, db) -> None:
+    scan = make_scan(db, "ExpEmpty")
+    seed_result(db, scan, "x.com", confidence_level="Low")
+    frag = client.get(f"/fragments/results?scan_id={scan}&confidence=High").text
+    assert "No websites match" in frag
+    assert "Export CSV" not in frag
+
+
+def test_export_download_route_returns_csv(client, db) -> None:
+    scan = make_scan(db, "Dl")
+    seed_result(db, scan, "shop.com", confidence_level="High", prospect_score=88)
+
+    resp = client.get(f"/export?scan_id={scan}")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert "attachment" in resp.headers["content-disposition"]
+    assert "shop.com" in resp.text
+
+
+def test_export_download_honors_filter(client, db) -> None:
+    scan = make_scan(db, "DlF")
+    seed_result(db, scan, "high.com", confidence_level="High")
+    seed_result(db, scan, "low.com", confidence_level="Low")
+
+    resp = client.get(f"/export?scan_id={scan}&confidence=High")
+    assert "high.com" in resp.text and "low.com" not in resp.text

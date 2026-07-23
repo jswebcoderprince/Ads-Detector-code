@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from src.api.jobs import ScanLauncher, ThreadScanLauncher
-from src.api.routers import dashboard, notes, results, scans, tags, websites
+from src.api.routers import dashboard, export, notes, results, scans, tags, websites
 from src.api.schemas import error_envelope
 from src.core.config import Config, load_config
 from src.database.connection import Database
@@ -104,7 +104,7 @@ def create_app(
     app.state.config = config
     app.state.scan_launcher = scan_launcher
 
-    for module in (dashboard, results, websites, scans, notes, tags):
+    for module in (dashboard, results, websites, scans, notes, tags, export):
         app.include_router(module.router)
 
     _install_error_handlers(app)

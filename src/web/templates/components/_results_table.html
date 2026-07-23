@@ -1,7 +1,14 @@
 {# Results table fragment — swapped by HTMX on filter/search/sort/paginate. #}
 {% from "components/macros.html" import classification_badge, confidence_badge, platform_badges, star_button %}
 <div id="results-table">
-  <p class="muted">Matching results: <strong>{{ page_data.total }}</strong></p>
+  <div style="display:flex;justify-content:space-between;align-items:center;">
+    <p class="muted">Matching results: <strong>{{ page_data.total }}</strong></p>
+    {% if page_data.total %}
+      {# Plain link (not HTMX) so the browser downloads. Carries the current
+         filter via export_qs, which re-renders with this fragment. #}
+      <a class="btn" href="/export?{{ export_qs }}">Export CSV</a>
+    {% endif %}
+  </div>
 
   {% if page_data.rows %}
     <table>

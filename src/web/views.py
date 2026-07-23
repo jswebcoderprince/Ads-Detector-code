@@ -22,7 +22,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from src.csv_processor.exceptions import CSVProcessingError
 from src.csv_processor.processor import CSVProcessor
@@ -36,6 +36,7 @@ from src.database.repository import (
     WebsiteRepository,
 )
 from src.services.dashboard import DashboardService
+from src.services.export import ExportService
 from src.services.result_query import ResultFilter, ResultQueryService
 from src.services.website_detail import assemble_website_detail
 
@@ -267,7 +268,14 @@ def _build_filter(
 
 def _results_context(request: Request, result_filter: ResultFilter) -> dict:
     page = ResultQueryService(_db(request)).query(result_filter)
-    return {"page_data": page, "filter": result_filter}
+    # export_qs lets the "Export CSV" link carry the *current* filter. Because
+    # the results table fragment re-renders on every filter/pagination change,
+    # the link's target updates with it (no JavaScript needed).
+    return {
+        "page_data": page,
+        "filter": result_filter,
+        "export_qs": _results_querystring(result_filter),
+    }
 
 
 def _results_querystring(f: ResultFilter) -> str:
@@ -380,6 +388,48 @@ def results_fragment(
     # or back/forward restores the same view (filter persistence).
     response.headers["HX-Push-Url"] = "/results?" + _results_querystring(result_filter)
     return response
+
+
+@router.get("/export")
+def export_download(
+    request: Request,
+    scan_id: int = Query(...),
+    search: Optional[str] = Query(None),
+    sort: Optional[str] = Query(None),
+    ads_detected: Optional[str] = Query(None),
+    starred: Optional[str] = Query(None),
+    confidence: list[str] = Query(default_factory=list),
+    platforms: list[str] = Query(default_factory=list),
+    tag_ids: list[int] = Query(default_factory=list),
+    min_score: Optional[int] = Query(None, ge=0, le=100),
+    max_score: Optional[int] = Query(None, ge=0, le=100),
+) -> Response:
+    """Download the current filtered results as CSV (FR-013/020).
+
+    A plain link target (not HTMX), so the browser performs a normal download.
+    Reuses the same filter builder and export service as the API endpoint;
+    ``page``/``page_size`` are irrelevant here (export returns all matches).
+    """
+    result_filter = _build_filter(
+        scan_id,
+        search,
+        sort,
+        1,
+        ads_detected,
+        starred,
+        confidence,
+        platforms,
+        tag_ids,
+        min_score,
+        max_score,
+    )
+    config = _config(request)
+    result = ExportService(_db(request), max_rows=config.export_max_rows).export_csv(result_filter)
+    return Response(
+        content=result.csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{result.filename}"'},
+    )
 
 
 # --- Domain detail ----------------------------------------------------------

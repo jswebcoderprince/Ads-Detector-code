@@ -193,7 +193,21 @@ class ResultQueryService:
         offset = (page - 1) * page_size
 
         total = self.count(f)
+        result_rows = self._fetch_rows(f, limit=page_size, offset=offset)
+        return PagedResults(rows=result_rows, total=total, page=page, page_size=page_size)
 
+    def all_rows(self, f: ResultFilter, limit: int) -> list[ResultRow]:
+        """Every matching row (up to ``limit``), unpaginated -- for export.
+
+        Shares the exact filter, sort, and row-building of ``query`` (same
+        ``_where`` and ``_fetch_rows``), so an export can never diverge from
+        what the results table shows for the same filter (FR-012 AC-004). The
+        ``limit`` guards against an unbounded fetch (EXPORT_MAX_ROWS).
+        """
+        return self._fetch_rows(f, limit=max(0, limit), offset=0)
+
+    def _fetch_rows(self, f: ResultFilter, limit: int, offset: int) -> list[ResultRow]:
+        """Run the filtered SELECT and attach platforms (shared by query/all_rows)."""
         where, params = self._where(f)
         order_by = _SORT_MAP.get(f.sort or "", _DEFAULT_SORT)
         sql = (
@@ -208,11 +222,11 @@ class ResultQueryService:
         )
 
         with self._db.connect() as conn:
-            rows = conn.execute(sql, [*params, page_size, offset]).fetchall()
+            rows = conn.execute(sql, [*params, limit, offset]).fetchall()
             website_ids = [row["website_id"] for row in rows]
             platforms_by_website = self._platforms_for(conn, f.scan_id, website_ids)
 
-        result_rows = [
+        return [
             ResultRow(
                 website_id=row["website_id"],
                 domain=row["domain"],
@@ -226,8 +240,6 @@ class ResultQueryService:
             )
             for row in rows
         ]
-
-        return PagedResults(rows=result_rows, total=total, page=page, page_size=page_size)
 
     def _platforms_for(
         self, conn: Any, scan_id: int, website_ids: list[int]

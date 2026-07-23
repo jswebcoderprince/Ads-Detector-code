@@ -44,20 +44,7 @@ def list_results(
 def filter_results(body: FilterRequest, db: Database = Depends(get_db)) -> dict:
     """Apply combinable filters (FR-012). Returns the page and match count."""
     service = ResultQueryService(db)
-    result_filter = ResultFilter(
-        scan_id=body.scan_id,
-        search=body.search,
-        ads_detected=body.ads_detected,
-        confidence_levels=body.confidence_levels,
-        min_prospect_score=body.min_prospect_score,
-        max_prospect_score=body.max_prospect_score,
-        platforms=body.platforms,
-        tag_ids=body.tag_ids,
-        starred=body.starred,
-        sort=body.sort,
-        page=body.page,
-        page_size=body.page_size,
-    )
+    result_filter = body.to_result_filter()
     payload = _page_payload(service, result_filter)
     payload["matching_results"] = payload["total"]  # FR-012 filter counter
     return envelope(payload, "Filter applied")

@@ -44,6 +44,26 @@ class FilterRequest(BaseModel):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=200)
 
+    def to_result_filter(self):
+        """Map this request to a ``ResultFilter`` (one shared mapping for the
+        results, filter, and export endpoints)."""
+        from src.services.result_query import ResultFilter
+
+        return ResultFilter(
+            scan_id=self.scan_id,
+            search=self.search,
+            ads_detected=self.ads_detected,
+            confidence_levels=self.confidence_levels,
+            min_prospect_score=self.min_prospect_score,
+            max_prospect_score=self.max_prospect_score,
+            platforms=self.platforms,
+            tag_ids=self.tag_ids,
+            starred=self.starred,
+            sort=self.sort,
+            page=self.page,
+            page_size=self.page_size,
+        )
+
 
 # --- Scans ------------------------------------------------------------------
 
