@@ -94,10 +94,10 @@ def test_any_evidence_scores_at_least_one() -> None:
 
 @pytest.mark.parametrize(
     "score,expected",
-    [(100, "High"), (90, "High"), (89, "Medium"), (60, "Medium"), (59, "Low"), (1, "Low")],
+    [(100, "High"), (80, "High"), (79, "Medium"), (50, "Medium"), (49, "Low"), (1, "Low")],
 )
-def test_default_labels_follow_detection_engine_bands(score: int, expected: str) -> None:
-    """Defaults are 90/60 per docs/DETECTION_ENGINE.md Section 16."""
+def test_default_labels_follow_fr008_bands(score: int, expected: str) -> None:
+    """Defaults are 80/50 per FR-008_CONFIDENCE_SCORING.md."""
     assert score_label(score) == expected
 
 

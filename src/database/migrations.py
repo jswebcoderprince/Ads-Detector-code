@@ -37,6 +37,14 @@ def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
     return any(row["name"] == column for row in rows)
 
 
+def _has_table(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
 def _migration_001_detections_confidence(conn: sqlite3.Connection) -> None:
     """Add ``detections.confidence`` (see schema.py docstring for rationale).
 
@@ -48,11 +56,73 @@ def _migration_001_detections_confidence(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE detections ADD COLUMN confidence INTEGER;")
 
 
+def _migration_002_detections_scan_id(conn: sqlite3.Connection) -> None:
+    """Add ``detections.scan_id`` so detections can be attributed to a scan.
+
+    Nullable: detection rows written before this migration have no scan to
+    attribute to, and forcing a value would be inventing data. New rows
+    always set it (see DetectionRepository.create). A column-add ALTER cannot
+    declare an inline FOREIGN KEY in SQLite, so the scan_sessions reference is
+    enforced at the application layer here; a fresh database created from
+    SCHEMA_STATEMENTS does carry the declared FK.
+    """
+    if not _has_column(conn, "detections", "scan_id"):
+        conn.execute("ALTER TABLE detections ADD COLUMN scan_id INTEGER;")
+
+
+def _migration_003_scan_artifacts(conn: sqlite3.Connection) -> None:
+    """Create the ``scan_artifacts`` table on databases created before it.
+
+    Mirrors the definition in schema.py. Kept in sync by the paired test
+    ``test_migrated_artifacts_table_matches_fresh_schema``.
+    """
+    if not _has_table(conn, "scan_artifacts"):
+        conn.execute("""
+            CREATE TABLE scan_artifacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scan_id INTEGER NOT NULL,
+                website_id INTEGER NOT NULL,
+                final_url TEXT,
+                status_code INTEGER,
+                load_time_ms INTEGER,
+                html BLOB,
+                script_urls TEXT,
+                inline_scripts TEXT,
+                request_urls TEXT,
+                cookie_names TEXT,
+                response_headers TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (scan_id) REFERENCES scan_sessions (id),
+                FOREIGN KEY (website_id) REFERENCES websites (id),
+                UNIQUE (scan_id, website_id)
+            );
+            """)
+
+
+def _migration_004_scan_results_error_and_duration(conn: sqlite3.Connection) -> None:
+    """Add ``scan_results.error_message`` and ``scan_results.duration_ms``.
+
+    FR-006 requires a failed scan to record why it failed and how long it
+    took; both were absent from the original scan_results definition.
+    """
+    if not _has_column(conn, "scan_results", "error_message"):
+        conn.execute("ALTER TABLE scan_results ADD COLUMN error_message TEXT;")
+    if not _has_column(conn, "scan_results", "duration_ms"):
+        conn.execute("ALTER TABLE scan_results ADD COLUMN duration_ms INTEGER;")
+
+
 # (version, description, callable). Append only -- never renumber or edit an
 # already-released migration, since databases in the field record versions
 # by number.
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "add detections.confidence", _migration_001_detections_confidence),
+    (2, "add detections.scan_id", _migration_002_detections_scan_id),
+    (3, "add scan_artifacts table", _migration_003_scan_artifacts),
+    (
+        4,
+        "add scan_results.error_message and duration_ms",
+        _migration_004_scan_results_error_and_duration,
+    ),
 ]
 
 

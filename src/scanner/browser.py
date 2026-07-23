@@ -19,6 +19,7 @@ JavaScript is never evaluated for its return value -- we only observe.
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, Optional
 
@@ -28,7 +29,7 @@ from src.scanner.exceptions import (
     ScanTimeoutError,
 )
 from src.scanner.models import ScanArtifacts
-from src.utils.logger import get_logger
+from src.utils.logger import get_logger, log_with_context
 
 logger = get_logger("scanner")
 
@@ -65,10 +66,17 @@ class BrowserSession:
     which is cheap and still prevents cookie or storage bleed between sites.
     """
 
-    def __init__(self, user_agent: str, timeout_seconds: int, headless: bool = True) -> None:
+    def __init__(
+        self,
+        user_agent: str,
+        timeout_seconds: int,
+        headless: bool = True,
+        allow_http_fallback: bool = True,
+    ) -> None:
         self._user_agent = user_agent
         self._timeout_ms = timeout_seconds * 1000
         self._headless = headless
+        self._allow_http_fallback = allow_http_fallback
         self._playwright: Any = None
         self._browser: Any = None
 
@@ -117,14 +125,19 @@ class BrowserSession:
     async def capture(self, domain: str, url: Optional[str] = None) -> ScanArtifacts:
         """Load one website and capture every signal the ruleset can match.
 
+        Navigates to ``https://`` by default and, if that fails at the
+        connection level (DNS/refused/TLS -- not a timeout), falls back once
+        to ``http://``, per docs/PLAYWRIGHT_ENGINE.md ("falling back to
+        http:// if the secure connection fails") and FR-006 (HTTP + HTTPS
+        support). Fallback is skipped when an explicit ``url`` was given.
+
         Raises:
             ScanTimeoutError: navigation exceeded the configured timeout.
-            NavigationError: the site could not be reached at all.
+            NavigationError: the site could not be reached over https or http.
         """
         if self._browser is None:
             raise BrowserUnavailableError("Browser session is not started.")
 
-        target = url or f"https://{domain}"
         started = time.monotonic()
 
         artifacts = ScanArtifacts(domain=domain)
@@ -144,16 +157,7 @@ class BrowserSession:
             # obfuscated or added at runtime.
             page.on("request", lambda request: request_urls.append(request.url))
 
-            try:
-                response = await page.goto(target, timeout=self._timeout_ms, wait_until="load")
-            except Exception as exc:
-                message = str(exc)
-                if "Timeout" in message or "timeout" in message:
-                    raise ScanTimeoutError(
-                        f"'{domain}' did not finish loading within "
-                        f"{self._timeout_ms // 1000} seconds."
-                    ) from exc
-                raise NavigationError(f"Unable to reach '{domain}': {message}") from exc
+            response = await self._goto_with_fallback(page, domain, url)
 
             # Tags injected asynchronously (tag managers, consent-gated
             # pixels) fire after `load`. A short settle window catches them.
@@ -198,6 +202,52 @@ class BrowserSession:
                 await context.close()
             except Exception:  # pragma: no cover - cleanup best effort
                 pass
+
+    async def _goto_with_fallback(self, page: Any, domain: str, url: Optional[str]) -> Any:
+        """Navigate to https, falling back to http on a connection failure.
+
+        A timeout is deliberately *not* retried over http: it means the site
+        was reachable but slow, so http would likely time out too and only
+        double the wait. A connection-level failure (DNS, refused, TLS) is the
+        case http fallback exists for.
+        """
+        primary = url or f"https://{domain}"
+        try:
+            return await page.goto(primary, timeout=self._timeout_ms, wait_until="load")
+        except Exception as exc:
+            message = str(exc)
+            if "Timeout" in message or "timeout" in message:
+                raise ScanTimeoutError(
+                    f"'{domain}' did not finish loading within "
+                    f"{self._timeout_ms // 1000} seconds."
+                ) from exc
+
+            can_fall_back = (
+                self._allow_http_fallback and url is None and primary.startswith("https://")
+            )
+            if not can_fall_back:
+                raise NavigationError(f"Unable to reach '{domain}': {message}") from exc
+
+            fallback = f"http://{domain}"
+            log_with_context(
+                logger,
+                logging.INFO,
+                "https navigation failed, retrying over http",
+                domain=domain,
+                error=message,
+            )
+            try:
+                return await page.goto(fallback, timeout=self._timeout_ms, wait_until="load")
+            except Exception as http_exc:
+                http_message = str(http_exc)
+                if "Timeout" in http_message or "timeout" in http_message:
+                    raise ScanTimeoutError(
+                        f"'{domain}' did not finish loading within "
+                        f"{self._timeout_ms // 1000} seconds."
+                    ) from http_exc
+                raise NavigationError(
+                    f"Unable to reach '{domain}' over https or http: {http_message}"
+                ) from http_exc
 
     async def _script_urls(self, page: Any) -> list[str]:
         """External script `src` URLs present in the rendered DOM."""

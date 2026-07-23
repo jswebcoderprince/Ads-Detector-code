@@ -136,14 +136,36 @@ def test_detection_rejects_out_of_range_confidence(
         )
 
 
-def test_delete_by_website_clears_prior_detections(db: Database, website_and_scan) -> None:
-    website_id, _ = website_and_scan
-    repo = DetectionRepository(db)
-    repo.create(website_id=website_id, platform="Meta Pixel", evidence="[]", confidence=90)
-    repo.create(website_id=website_id, platform="Google Ads", evidence="[]", confidence=80)
+def test_detection_stores_scan_id(db: Database, website_and_scan) -> None:
+    website_id, scan_id = website_and_scan
+    detection = DetectionRepository(db).create(
+        website_id=website_id,
+        platform="Meta Pixel",
+        evidence="[]",
+        confidence=90,
+        scan_id=scan_id,
+    )
+    assert detection.scan_id == scan_id
 
-    assert repo.delete_by_website(website_id) == 2
-    assert repo.list_by_website(website_id) == []
+
+def test_delete_by_website_and_scan_is_scoped_to_one_scan(db: Database, website_and_scan) -> None:
+    """A2: deleting one scan's detections must leave other scans intact."""
+    website_id, scan_a = website_and_scan
+    scan_b = ScanSessionRepository(db).create(scan_name="Second", total_domains=1).id
+    repo = DetectionRepository(db)
+
+    repo.create(
+        website_id=website_id, platform="Meta Pixel", evidence="[]", confidence=90, scan_id=scan_a
+    )
+    repo.create(
+        website_id=website_id, platform="Google Ads", evidence="[]", confidence=80, scan_id=scan_b
+    )  # type: ignore[arg-type]
+
+    assert repo.delete_by_website_and_scan(website_id, scan_a) == 1
+    assert repo.list_by_website_and_scan(website_id, scan_a) == []
+    remaining = repo.list_by_website_and_scan(website_id, scan_b)  # type: ignore[arg-type]
+    assert len(remaining) == 1
+    assert remaining[0].platform == "Google Ads"
 
 
 # --- Migrations -------------------------------------------------------------
@@ -162,10 +184,11 @@ def test_initialize_is_idempotent(tmp_path) -> None:
 
 
 def test_migration_upgrades_a_pre_existing_database(tmp_path) -> None:
-    """A database created before the confidence column must upgrade cleanly."""
+    """A Phase-1-era database must gain every later column and table cleanly."""
     path = str(tmp_path / "legacy.db")
 
-    # Simulate the old schema: detections without a confidence column.
+    # Simulate the original schema: detections without confidence or scan_id,
+    # scan_results without error_message/duration_ms, and no scan_artifacts.
     with sqlite3.connect(path) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute(
@@ -173,15 +196,28 @@ def test_migration_upgrades_a_pre_existing_database(tmp_path) -> None:
             "website_id INTEGER NOT NULL, platform TEXT NOT NULL, "
             "evidence TEXT NOT NULL, detected_at DATETIME)"
         )
+        conn.execute(
+            "CREATE TABLE scan_results (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "website_id INTEGER NOT NULL, scan_id INTEGER NOT NULL, "
+            "ads_detected BOOLEAN, confidence_score INTEGER, "
+            "prospect_score INTEGER, created_at DATETIME)"
+        )
         conn.commit()
 
         applied = apply_migrations(conn)
         conn.commit()
 
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(detections)")}
+        detection_cols = {row["name"] for row in conn.execute("PRAGMA table_info(detections)")}
+        result_cols = {row["name"] for row in conn.execute("PRAGMA table_info(scan_results)")}
+        tables = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
 
-    assert 1 in applied
-    assert "confidence" in columns
+    assert {1, 2, 3, 4} <= set(applied)
+    assert {"confidence", "scan_id"} <= detection_cols
+    assert {"error_message", "duration_ms"} <= result_cols
+    assert "scan_artifacts" in tables
 
 
 def test_migrations_are_not_reapplied(tmp_path) -> None:

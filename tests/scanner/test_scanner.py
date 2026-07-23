@@ -19,7 +19,7 @@ from src.scanner.exceptions import (
     NavigationError,
     ScanTimeoutError,
 )
-from src.scanner.models import ScanArtifacts
+from src.scanner.models import STATUS_BLOCKED, ScanArtifacts, looks_blocked
 from src.scanner.scanner import WebsiteScanner
 
 
@@ -58,6 +58,16 @@ class StubSession:
                 raise behaviour
             if behaviour == "empty":
                 return ScanArtifacts(domain=domain)
+            if behaviour == "blocked_status":
+                return ScanArtifacts(
+                    domain=domain, status_code=403, html="<html><body>nope</body></html>"
+                )
+            if behaviour == "blocked_challenge":
+                return ScanArtifacts(
+                    domain=domain,
+                    status_code=200,
+                    html="<html><title>Just a moment...</title></html>",
+                )
             return ScanArtifacts(
                 domain=domain,
                 html="<html></html>",
@@ -180,3 +190,77 @@ def test_unexpected_error_is_contained(install_stub) -> None:
 def test_rejects_invalid_concurrency() -> None:
     with pytest.raises(ValueError):
         make_scanner(max_concurrent_scans=0)
+
+
+# --- Blocked / CAPTCHA detection (D4) ---------------------------------------
+
+
+def test_blocking_http_status_is_marked_blocked(install_stub) -> None:
+    install_stub({"cf.com": "blocked_status"})
+
+    outcome = make_scanner(max_retries=0).scan_domains(["cf.com"])[0]
+
+    assert outcome.status == STATUS_BLOCKED
+    assert not outcome.succeeded
+    assert "403" in (outcome.error_message or "")
+
+
+def test_challenge_page_is_marked_blocked(install_stub) -> None:
+    install_stub({"cf.com": "blocked_challenge"})
+
+    outcome = make_scanner(max_retries=0).scan_domains(["cf.com"])[0]
+
+    assert outcome.status == STATUS_BLOCKED
+    assert "CAPTCHA" in (outcome.error_message or "") or "challenge" in (
+        outcome.error_message or ""
+    )
+
+
+def test_blocked_is_not_retried(install_stub) -> None:
+    """A bot wall will not clear on an immediate retry; retrying looks abusive."""
+    stub = install_stub({"cf.com": "blocked_status"})
+
+    make_scanner(max_retries=3).scan_domains(["cf.com"])
+
+    assert stub.calls.count("cf.com") == 1
+
+
+def test_genuine_no_ads_site_is_not_marked_blocked(install_stub) -> None:
+    """Guard against over-blocking: a clean site must still complete."""
+    install_stub({"clean.com": "ok"})
+
+    outcome = make_scanner(max_retries=0).scan_domains(["clean.com"])[0]
+
+    assert outcome.succeeded
+
+
+@pytest.mark.parametrize("code", [403, 429, 503])
+def test_looks_blocked_on_blocking_status_codes(code: int) -> None:
+    artifacts = ScanArtifacts(domain="x.com", status_code=code, html="<html>x</html>")
+    assert looks_blocked(artifacts) is not None
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "Just a moment...",
+        "Attention Required! | Cloudflare",
+        "Please verify you are a human",
+        "Access denied",
+    ],
+)
+def test_looks_blocked_on_challenge_markers(marker: str) -> None:
+    artifacts = ScanArtifacts(
+        domain="x.com", status_code=200, html=f"<html><body>{marker}</body></html>"
+    )
+    assert looks_blocked(artifacts) is not None
+
+
+def test_looks_blocked_returns_none_for_normal_page() -> None:
+    artifacts = ScanArtifacts(
+        domain="x.com",
+        status_code=200,
+        html="<html><body>Welcome to our shop</body></html>",
+        request_urls=["https://www.facebook.com/tr?id=1"],
+    )
+    assert looks_blocked(artifacts) is None

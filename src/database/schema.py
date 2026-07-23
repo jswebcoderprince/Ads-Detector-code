@@ -3,7 +3,7 @@
 Table structures follow docs/DATABASE_DESIGN.md exactly (Section 7, "Table
 Structures"). Foreign keys and indexes follow Sections 8-10 of that document.
 
-Three additions beyond the literal column lists in DATABASE_DESIGN.md:
+Additions beyond the literal column lists in DATABASE_DESIGN.md:
   - ``detections.confidence``. DATABASE_DESIGN.md Section 7 omits this column,
     but docs/DETECTION_ENGINE.md Section 18 lists it, and FR-012
     (filtering by confidence) and FR-008 (confidence scoring) both require a
@@ -11,6 +11,22 @@ Three additions beyond the literal column lists in DATABASE_DESIGN.md:
     treated as authoritative here because it is the document that specifies
     the detection record itself. See migrations.py for the upgrade path
     applied to databases created before this column existed.
+  - ``detections.scan_id``. Without it a detection cannot be attributed to a
+    particular scan, which makes FR-016 (Scan History -- comparing repeated
+    scans of the same domain) impossible and forces a re-scan to *delete*
+    prior detections to avoid mixing scans. With it, each scan's detections
+    coexist and "scores are not carried over" (docs/CONFIDENCE_SCORING.md) is
+    satisfied by reading the current scan's rows rather than by deletion.
+    Nullable so pre-existing detection rows remain valid. Migration 002.
+  - ``scan_results.error_message`` and ``scan_results.duration_ms``. Required
+    by FR-006 ("Database Storage": store status, duration, error_message) so
+    a failed scan can show the user *why* it failed. Migration 004.
+  - ``scan_artifacts`` table. FR-006 ("Technical Data") requires the raw
+    captured signals to be stored, not just the derived detections. Storing
+    them lets the Detection Engine be re-run against improved rules without
+    re-scanning every domain (the expensive, blockable operation). HTML is
+    zlib-compressed and held as a BLOB; all other captured lists are JSON
+    text. Migration 003.
   - Indexes on foreign key columns (scan_queue.scan_id, scan_queue.website_id,
     scan_results.website_id, scan_results.scan_id, detections.website_id,
     notes.website_id, website_tags.website_id, website_tags.tag_id). SQLite
@@ -67,6 +83,8 @@ SCHEMA_STATEMENTS: list[str] = [
         ads_detected BOOLEAN NOT NULL DEFAULT 0,
         confidence_score INTEGER,
         prospect_score INTEGER,
+        error_message TEXT,
+        duration_ms INTEGER,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (website_id) REFERENCES websites (id),
         FOREIGN KEY (scan_id) REFERENCES scan_sessions (id)
@@ -76,11 +94,33 @@ SCHEMA_STATEMENTS: list[str] = [
     CREATE TABLE IF NOT EXISTS detections (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         website_id INTEGER NOT NULL,
+        scan_id INTEGER,
         platform TEXT NOT NULL,
         evidence TEXT NOT NULL,
         confidence INTEGER,
         detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (website_id) REFERENCES websites (id)
+        FOREIGN KEY (website_id) REFERENCES websites (id),
+        FOREIGN KEY (scan_id) REFERENCES scan_sessions (id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS scan_artifacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scan_id INTEGER NOT NULL,
+        website_id INTEGER NOT NULL,
+        final_url TEXT,
+        status_code INTEGER,
+        load_time_ms INTEGER,
+        html BLOB,
+        script_urls TEXT,
+        inline_scripts TEXT,
+        request_urls TEXT,
+        cookie_names TEXT,
+        response_headers TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (scan_id) REFERENCES scan_sessions (id),
+        FOREIGN KEY (website_id) REFERENCES websites (id),
+        UNIQUE (scan_id, website_id)
     );
     """,
     """
@@ -155,6 +195,11 @@ INDEX_STATEMENTS: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_scan_results_website_id ON scan_results (website_id);",
     "CREATE INDEX IF NOT EXISTS idx_scan_results_scan_id ON scan_results (scan_id);",
     "CREATE INDEX IF NOT EXISTS idx_detections_website_id ON detections (website_id);",
+    # FR-016 (scan history) reads a single scan's detections for a website.
+    "CREATE INDEX IF NOT EXISTS idx_detections_website_scan "
+    "ON detections (website_id, scan_id);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_artifacts_scan_id " "ON scan_artifacts (scan_id);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_artifacts_website_id " "ON scan_artifacts (website_id);",
     "CREATE INDEX IF NOT EXISTS idx_notes_website_id ON notes (website_id);",
     "CREATE INDEX IF NOT EXISTS idx_website_tags_website_id ON website_tags (website_id);",
     "CREATE INDEX IF NOT EXISTS idx_website_tags_tag_id ON website_tags (tag_id);",
@@ -166,6 +211,7 @@ TABLE_NAMES: tuple[str, ...] = (
     "scan_queue",
     "scan_results",
     "detections",
+    "scan_artifacts",
     "notes",
     "tags",
     "website_tags",

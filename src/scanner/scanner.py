@@ -31,7 +31,14 @@ from src.scanner.exceptions import (
     ScanTimeoutError,
     ScannerError,
 )
-from src.scanner.models import STATUS_COMPLETED, STATUS_FAILED, ScanArtifacts, ScanOutcome
+from src.scanner.models import (
+    STATUS_BLOCKED,
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    ScanArtifacts,
+    ScanOutcome,
+    looks_blocked,
+)
 from src.utils.logger import get_logger, log_with_context
 
 logger = get_logger("scanner")
@@ -50,6 +57,7 @@ class WebsiteScanner:
         max_concurrent_scans: int,
         max_retries: int = 1,
         headless: bool = True,
+        allow_http_fallback: bool = True,
     ) -> None:
         if max_concurrent_scans < 1:
             raise ValueError("max_concurrent_scans must be at least 1.")
@@ -59,6 +67,7 @@ class WebsiteScanner:
         self._max_concurrent_scans = max_concurrent_scans
         self._max_retries = max(0, max_retries)
         self._headless = headless
+        self._allow_http_fallback = allow_http_fallback
 
     def scan_domains(self, domains: Sequence[str]) -> list[ScanOutcome]:
         """Scan every domain and return one outcome each, in input order.
@@ -80,6 +89,7 @@ class WebsiteScanner:
             user_agent=self._user_agent,
             timeout_seconds=self._timeout_seconds,
             headless=self._headless,
+            allow_http_fallback=self._allow_http_fallback,
         ) as session:
 
             async def scan_one(domain: str) -> ScanOutcome:
@@ -175,19 +185,32 @@ class WebsiteScanner:
         )
 
     def _outcome_for(self, domain: str, artifacts: ScanArtifacts) -> ScanOutcome:
-        """Wrap captured artifacts, treating a blank page as a failure.
+        """Classify captured artifacts into completed / blocked / failed.
 
-        A page that loads but yields no HTML, scripts, requests, or cookies
-        gives the Detection Engine nothing to work with. Recording it as
-        completed-with-no-detections would be indistinguishable from a
-        genuine "this site runs no ad tech" result, which is a materially
-        different finding.
+        A blank page or a bot-block page both look superficially like a
+        successful scan with no ad tech, but neither is: recording either as
+        completed-with-no-detections would be indistinguishable from a genuine
+        "this site runs no ad tech" result, which is a materially different --
+        and commercially load-bearing -- finding.
         """
         if artifacts.is_empty():
             return ScanOutcome(
                 domain=domain,
                 status=STATUS_FAILED,
                 error_message="The site loaded but returned no readable content.",
+                duration_ms=artifacts.load_time_ms,
+            )
+
+        block_reason = looks_blocked(artifacts)
+        if block_reason is not None:
+            # Blocked is terminal and not retried: an immediate retry in the
+            # same session hits the same wall, and retrying looks more like
+            # abuse. The partial artifacts are still attached for diagnostics.
+            return ScanOutcome(
+                domain=domain,
+                status=STATUS_BLOCKED,
+                artifacts=artifacts,
+                error_message=block_reason,
                 duration_ms=artifacts.load_time_ms,
             )
 

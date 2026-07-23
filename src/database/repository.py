@@ -28,10 +28,14 @@ import sqlite3
 from typing import Optional
 
 from src.database.connection import Database
+import json
+import zlib
+
 from src.database.models import (
     Detection,
     Export,
     Note,
+    ScanArtifact,
     ScanQueueItem,
     ScanResult,
     ScanSession,
@@ -260,6 +264,71 @@ class ScanQueueRepository:
         except sqlite3.Error as exc:
             _handle("list scan queue items", "scan_queue", exc)
 
+    def list_pending_by_scan(
+        self, scan_id: int, limit: int, offset: int = 0
+    ) -> list[ScanQueueItem]:
+        """A page of still-pending queue items for a scan.
+
+        Paginated so the queue runner never materializes an entire
+        100,000-row queue in memory before scanning starts
+        (DATABASE_DESIGN.md Section 14; FR-005 "Prevent memory overflow").
+        """
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM scan_queue WHERE scan_id = ? AND status = 'pending' "
+                    "ORDER BY id LIMIT ? OFFSET ?",
+                    (scan_id, limit, offset),
+                ).fetchall()
+                return [ScanQueueItem.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list pending scan queue items", "scan_queue", exc)
+
+    def reclaim_processing(self, scan_id: int) -> int:
+        """Reset items stuck in 'processing' back to 'pending'; return count.
+
+        An interrupted run (crash, kill, power loss) leaves items marked
+        'processing' that no longer have a worker. Without this they are never
+        picked up again, since the runner only processes 'pending' items --
+        the domain would be silently dropped from the scan forever.
+
+        Safe for this single-process application: there is never a live worker
+        holding a 'processing' item at the moment a new run starts. A future
+        multi-worker design must revisit this with a lease/timestamp guard so
+        it cannot reclaim an item another worker is actively scanning.
+        """
+        try:
+            with self._db.connect() as conn:
+                cursor = conn.execute(
+                    "UPDATE scan_queue SET status = 'pending', started_at = NULL "
+                    "WHERE scan_id = ? AND status = 'processing'",
+                    (scan_id,),
+                )
+                conn.commit()
+                return cursor.rowcount
+        except sqlite3.Error as exc:
+            _handle("reclaim processing scan queue items", "scan_queue", exc)
+
+    def count_by_status(self, scan_id: int) -> dict[str, int]:
+        """Count queue items per status for a scan.
+
+        The scan session's progress counters are derived from this rather
+        than from a per-run in-memory tally, so they stay correct across
+        interruptions and resumes (FR-005 AC-006, "Progress updates
+        correctly"). An in-memory tally starts from zero on each resumed run
+        and therefore undercounts work done by earlier runs.
+        """
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT status, COUNT(*) AS n FROM scan_queue "
+                    "WHERE scan_id = ? GROUP BY status",
+                    (scan_id,),
+                ).fetchall()
+                return {row["status"]: row["n"] for row in rows}
+        except sqlite3.Error as exc:
+            _handle("count scan queue items by status", "scan_queue", exc)
+
     def update_status(self, queue_item_id: int, status: str) -> Optional[ScanQueueItem]:
         try:
             with self._db.connect() as conn:
@@ -298,6 +367,7 @@ class DetectionRepository:
         platform: str,
         evidence: str,
         confidence: Optional[int] = None,
+        scan_id: Optional[int] = None,
     ) -> Detection:
         if not evidence or not evidence.strip():
             raise RepositoryError("Detection evidence is required and cannot be empty.")
@@ -311,30 +381,40 @@ class DetectionRepository:
         try:
             with self._db.connect() as conn:
                 cursor = conn.execute(
-                    "INSERT INTO detections (website_id, platform, evidence, confidence) "
-                    "VALUES (?, ?, ?, ?)",
-                    (website_id, platform, evidence, confidence),
+                    "INSERT INTO detections "
+                    "(website_id, scan_id, platform, evidence, confidence) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (website_id, scan_id, platform, evidence, confidence),
                 )
                 conn.commit()
                 return self.get_by_id(cursor.lastrowid)  # type: ignore[arg-type]
         except sqlite3.Error as exc:
             _handle("create detection", "detections", exc)
 
-    def delete_by_website(self, website_id: int) -> int:
-        """Remove all detections for a website; returns the number deleted.
+    def delete_by_website_and_scan(self, website_id: int, scan_id: int) -> int:
+        """Remove a website's detections for one specific scan only.
 
-        Called before persisting a fresh scan so that a re-scan replaces
-        rather than accumulates results, per docs/CONFIDENCE_SCORING.md
-        ("Confidence scores must be recalculated on every scan; scores are
-        not carried over from previous scans even for the same domain").
+        Scoped to a single ``scan_id`` on purpose: a re-scan writes a new
+        scan's rows and must not disturb the history of earlier scans
+        (that history is what FR-016 compares). This is called before
+        persisting a scan's detections so that re-persisting the *same* scan
+        -- e.g. after a reclaimed, reprocessed queue item -- stays idempotent
+        rather than duplicating rows.
+
+        docs/CONFIDENCE_SCORING.md ("scores are not carried over from previous
+        scans") is satisfied by reading each scan's own rows, not by deleting
+        other scans' rows.
         """
         try:
             with self._db.connect() as conn:
-                cursor = conn.execute("DELETE FROM detections WHERE website_id = ?", (website_id,))
+                cursor = conn.execute(
+                    "DELETE FROM detections WHERE website_id = ? AND scan_id = ?",
+                    (website_id, scan_id),
+                )
                 conn.commit()
                 return cursor.rowcount
         except sqlite3.Error as exc:
-            _handle("delete detections by website", "detections", exc)
+            _handle("delete detections by website and scan", "detections", exc)
 
     def get_by_id(self, detection_id: int) -> Optional[Detection]:
         try:
@@ -347,6 +427,7 @@ class DetectionRepository:
             _handle("read detection", "detections", exc)
 
     def list_by_website(self, website_id: int) -> list[Detection]:
+        """All detections for a website across every scan, oldest first."""
         try:
             with self._db.connect() as conn:
                 rows = conn.execute(
@@ -356,6 +437,30 @@ class DetectionRepository:
                 return [Detection.from_row(row) for row in rows]
         except sqlite3.Error as exc:
             _handle("list detections", "detections", exc)
+
+    def list_by_website_and_scan(self, website_id: int, scan_id: int) -> list[Detection]:
+        """Detections for a website in one specific scan (FR-016 history)."""
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM detections WHERE website_id = ? AND scan_id = ? ORDER BY id",
+                    (website_id, scan_id),
+                ).fetchall()
+                return [Detection.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list detections by scan", "detections", exc)
+
+    def count_by_scan(self, scan_id: int) -> int:
+        """Total detections recorded for a scan (for progress summaries)."""
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM detections WHERE scan_id = ?",
+                    (scan_id,),
+                ).fetchone()
+                return int(row["n"])
+        except sqlite3.Error as exc:
+            _handle("count detections by scan", "detections", exc)
 
     def delete(self, detection_id: int) -> None:
         try:
@@ -389,19 +494,24 @@ class ScanResultRepository:
         ads_detected: bool,
         confidence_score: Optional[int] = None,
         prospect_score: Optional[int] = None,
+        error_message: Optional[str] = None,
+        duration_ms: Optional[int] = None,
     ) -> ScanResult:
         try:
             with self._db.connect() as conn:
                 cursor = conn.execute(
                     "INSERT INTO scan_results "
-                    "(website_id, scan_id, ads_detected, confidence_score, prospect_score) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "(website_id, scan_id, ads_detected, confidence_score, "
+                    "prospect_score, error_message, duration_ms) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         website_id,
                         scan_id,
                         int(ads_detected),
                         confidence_score,
                         prospect_score,
+                        error_message,
+                        duration_ms,
                     ),
                 )
                 conn.commit()
@@ -460,6 +570,23 @@ class ScanResultRepository:
         except sqlite3.Error as exc:
             _handle("list scan results by website", "scan_results", exc)
 
+    def count_with_ads(self, scan_id: int) -> int:
+        """Websites in a scan where advertising technology was detected.
+
+        Derived from the database (not an in-run tally) so the figure is
+        correct even for a scan completed across several resumed runs.
+        """
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM scan_results "
+                    "WHERE scan_id = ? AND ads_detected = 1",
+                    (scan_id,),
+                ).fetchone()
+                return int(row["n"])
+        except sqlite3.Error as exc:
+            _handle("count scan results with ads", "scan_results", exc)
+
     def delete(self, result_id: int) -> None:
         try:
             with self._db.connect() as conn:
@@ -467,6 +594,112 @@ class ScanResultRepository:
                 conn.commit()
         except sqlite3.Error as exc:
             _handle("delete scan result", "scan_results", exc)
+
+
+class ScanArtifactRepository:
+    """Stores and retrieves raw captured scan signals (FR-006 Technical Data).
+
+    Storage format (see docs/DATABASE_DESIGN.md schema additions):
+      - ``html`` is zlib-compressed and held as a BLOB. Rendered pages are the
+        single largest thing captured; compression typically cuts them by an
+        order of magnitude, and the payload is never queried by content so it
+        does not need to be stored as searchable text.
+      - the list/dict fields are stored as JSON text.
+
+    Callers pass and receive a plain ``ScanArtifact`` with a decompressed
+    ``html`` string and native lists/dicts; the (de)compression and
+    (de)serialization are entirely internal to this repository.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    @staticmethod
+    def _compress(html: str) -> bytes:
+        return zlib.compress(html.encode("utf-8"))
+
+    @staticmethod
+    def _decompress(blob: Optional[bytes]) -> str:
+        if not blob:
+            return ""
+        return zlib.decompress(blob).decode("utf-8")
+
+    def upsert(self, artifact: ScanArtifact) -> ScanArtifact:
+        """Insert or replace the artifacts for one (scan, website) pair.
+
+        Upsert rather than insert so that a reprocessed queue item (e.g. after
+        a reclaimed 'processing' row) overwrites its prior artifacts instead
+        of violating the UNIQUE(scan_id, website_id) constraint.
+        """
+        try:
+            with self._db.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO scan_artifacts
+                        (scan_id, website_id, final_url, status_code, load_time_ms,
+                         html, script_urls, inline_scripts, request_urls,
+                         cookie_names, response_headers)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(scan_id, website_id) DO UPDATE SET
+                        final_url = excluded.final_url,
+                        status_code = excluded.status_code,
+                        load_time_ms = excluded.load_time_ms,
+                        html = excluded.html,
+                        script_urls = excluded.script_urls,
+                        inline_scripts = excluded.inline_scripts,
+                        request_urls = excluded.request_urls,
+                        cookie_names = excluded.cookie_names,
+                        response_headers = excluded.response_headers
+                    """,
+                    (
+                        artifact.scan_id,
+                        artifact.website_id,
+                        artifact.final_url,
+                        artifact.status_code,
+                        artifact.load_time_ms,
+                        self._compress(artifact.html),
+                        json.dumps(artifact.script_urls),
+                        json.dumps(artifact.inline_scripts),
+                        json.dumps(artifact.request_urls),
+                        json.dumps(artifact.cookie_names),
+                        json.dumps(artifact.response_headers),
+                    ),
+                )
+                conn.commit()
+        except sqlite3.Error as exc:
+            _handle("store scan artifacts", "scan_artifacts", exc)
+
+        stored = self.get_for_website_in_scan(artifact.scan_id, artifact.website_id)
+        assert stored is not None  # just written
+        return stored
+
+    def get_for_website_in_scan(self, scan_id: int, website_id: int) -> Optional[ScanArtifact]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM scan_artifacts WHERE scan_id = ? AND website_id = ?",
+                    (scan_id, website_id),
+                ).fetchone()
+                return self._from_row(row) if row else None
+        except sqlite3.Error as exc:
+            _handle("read scan artifacts", "scan_artifacts", exc)
+
+    def _from_row(self, row: sqlite3.Row) -> ScanArtifact:
+        return ScanArtifact(
+            id=row["id"],
+            scan_id=row["scan_id"],
+            website_id=row["website_id"],
+            final_url=row["final_url"],
+            status_code=row["status_code"],
+            load_time_ms=row["load_time_ms"],
+            html=self._decompress(row["html"]),
+            script_urls=json.loads(row["script_urls"] or "[]"),
+            inline_scripts=json.loads(row["inline_scripts"] or "[]"),
+            request_urls=json.loads(row["request_urls"] or "[]"),
+            cookie_names=json.loads(row["cookie_names"] or "[]"),
+            response_headers=json.loads(row["response_headers"] or "{}"),
+            created_at=row["created_at"],
+        )
 
 
 class TagRepository:

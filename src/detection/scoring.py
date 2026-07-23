@@ -4,16 +4,22 @@ Implements docs/CONFIDENCE_SCORING.md.
 
 Threshold conflict, resolved
 ----------------------------
-Two documents specify different confidence bands:
+Three documents specified different confidence bands:
 
-    docs/DETECTION_ENGINE.md   Section 16:  High 90-100, Medium 60-89, Low <60
+    FR-008_CONFIDENCE_SCORING.md:            High 80-100, Medium 50-79, Low 20-49
+    docs/DETECTION_ENGINE.md   Section 16:   High 90-100, Medium 60-89, Low <60
     docs/CONFIDENCE_SCORING.md "Score Scale": High 75-100, Medium 40-74, Low 1-39
 
-DETECTION_ENGINE.md is used here, per an explicit project decision. The
-bands are configurable (docs/CONFIDENCE_SCORING.md, "Functional
-Requirements": thresholds "must be configurable at the application level
-without requiring code changes"), so the choice is a default, not a
-hardcoded assumption.
+FR-008 is used here, per an explicit project decision, because it is the only
+one of the three backed by acceptance criteria (AC-002). The two design docs
+have been reconciled to match it. The bands remain configurable
+(CONFIDENCE_SCORING.md "Functional Requirements": thresholds "must be
+configurable ... without requiring code changes"), so this is a default, not
+a hardcoded assumption.
+
+FR-008 leaves 1-19 undefined (it lists Low as 20-49 and None as 0). Because
+"any matched evidence scores at least 1" and 0 alone means "not detected",
+scores of 1-19 are labelled Low: there is no "detected but None" state.
 
 Aggregation model
 -----------------
@@ -45,9 +51,9 @@ from typing import Sequence
 
 from src.detection.models import EvidenceItem
 
-# Defaults from docs/DETECTION_ENGINE.md Section 16.
-DEFAULT_HIGH_THRESHOLD = 90
-DEFAULT_MEDIUM_THRESHOLD = 60
+# Defaults from FR-008_CONFIDENCE_SCORING.md (High 80-100, Medium 50-79).
+DEFAULT_HIGH_THRESHOLD = 80
+DEFAULT_MEDIUM_THRESHOLD = 50
 
 LABEL_HIGH = "High"
 LABEL_MEDIUM = "Medium"

@@ -40,6 +40,7 @@ class Config:
     scanner_timeout_seconds: int
     scanner_max_redirects: int
     scanner_user_agent: str
+    scanner_allow_http_fallback: bool
 
     detection_ruleset_path: str
     detection_confidence_high_threshold: int
@@ -124,6 +125,19 @@ def _coerce_int(key: str, value: Any) -> int:
         raise ConfigError(f"Configuration key '{key}' must be an integer, got: {value!r}") from exc
 
 
+def _coerce_bool(value: Any, default: bool) -> bool:
+    """Interpret a config value as a boolean.
+
+    Accepts real booleans (from YAML) and common string forms (from .env or
+    environment variables, which are always strings). Absent/empty -> default.
+    """
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def load_config(
     default_path: str | Path = "config.default.yaml",
     env_path: str | Path = ".env",
@@ -177,6 +191,9 @@ def load_config(
         scanner_timeout_seconds=merged["SCANNER_TIMEOUT_SECONDS"],
         scanner_max_redirects=merged["SCANNER_MAX_REDIRECTS"],
         scanner_user_agent=str(merged["SCANNER_USER_AGENT"]),
+        scanner_allow_http_fallback=_coerce_bool(
+            merged.get("SCANNER_ALLOW_HTTP_FALLBACK"), default=True
+        ),
         detection_ruleset_path=str(merged["DETECTION_RULESET_PATH"]),
         detection_confidence_high_threshold=high,
         detection_confidence_medium_threshold=medium,

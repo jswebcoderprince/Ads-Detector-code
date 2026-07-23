@@ -15,6 +15,7 @@ import pytest
 from src.database.connection import Database
 from src.database.repository import (
     DetectionRepository,
+    ScanArtifactRepository,
     ScanQueueRepository,
     ScanResultRepository,
     ScanSessionRepository,
@@ -22,7 +23,13 @@ from src.database.repository import (
 )
 from src.detection.engine import DetectionEngine
 from src.detection.ruleset import load_ruleset
-from src.scanner.models import STATUS_COMPLETED, STATUS_FAILED, ScanArtifacts, ScanOutcome
+from src.scanner.models import (
+    STATUS_BLOCKED,
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    ScanArtifacts,
+    ScanOutcome,
+)
 from src.scanner.queue_runner import ScanQueueRunner
 
 SHIPPED_RULES = "src/detection/rules"
@@ -136,7 +143,8 @@ def test_clean_site_recorded_with_no_detections(db: Database, engine) -> None:
     assert result.confidence_score is None
 
 
-def test_failed_scan_marked_failed_without_result_row(db: Database, engine) -> None:
+def test_failed_scan_records_reason(db: Database, engine) -> None:
+    """FR-006 'Failed Scan Behavior': a failed scan must save its reason."""
     scan_id, website_ids = seed_session(db, ["broken.example"])
     scanner = StubScanner(
         {
@@ -144,6 +152,7 @@ def test_failed_scan_marked_failed_without_result_row(db: Database, engine) -> N
                 domain="broken.example",
                 status=STATUS_FAILED,
                 error_message="Unable to reach site.",
+                duration_ms=1200,
             )
         }
     )
@@ -156,10 +165,13 @@ def test_failed_scan_marked_failed_without_result_row(db: Database, engine) -> N
     queue_items = ScanQueueRepository(db).list_by_scan(scan_id)
     assert queue_items[0].status == "failed"
 
-    assert (
-        ScanResultRepository(db).get_for_website_in_scan(website_ids["broken.example"], scan_id)
-        is None
+    result = ScanResultRepository(db).get_for_website_in_scan(
+        website_ids["broken.example"], scan_id
     )
+    assert result is not None
+    assert result.ads_detected is False
+    assert result.error_message == "Unable to reach site."
+    assert result.duration_ms == 1200
 
 
 def test_mixed_batch_isolates_failures(db: Database, engine) -> None:
@@ -197,18 +209,24 @@ def test_session_counters_updated_on_completion(db: Database, engine) -> None:
     assert session.completed_at is not None
 
 
-def test_rescan_replaces_rather_than_accumulates(db: Database, engine) -> None:
-    """docs/CONFIDENCE_SCORING.md: scores are never carried over between scans."""
+def test_rescan_preserves_prior_scan_history(db: Database, engine) -> None:
+    """A2: re-scans must not destroy earlier scans' detections (FR-016).
+
+    "Scores are not carried over" (docs/CONFIDENCE_SCORING.md) is satisfied by
+    attributing each scan's detections to its own scan_id and reading the
+    current scan, not by deleting the previous scan's rows.
+    """
     scan_id, website_ids = seed_session(db, ["shop.example"])
     website_id = website_ids["shop.example"]
+    detections = DetectionRepository(db)
 
     ScanQueueRunner(
         db, StubScanner({"shop.example": meta_pixel_outcome("shop.example")}), engine
     ).run_scan_session(scan_id)
-    first_count = len(DetectionRepository(db).list_by_website(website_id))
-    assert first_count >= 1
+    first = detections.list_by_website_and_scan(website_id, scan_id)
+    assert any(d.platform == "Meta Pixel" for d in first)
 
-    # The site removes its pixel; a second scan must reflect that.
+    # The site removes its pixel; a second scan reflects that for its own id...
     second_scan = ScanSessionRepository(db).create(scan_name="Rescan", total_domains=1)
     ScanQueueRepository(db).bulk_create(second_scan.id, [website_id])  # type: ignore[arg-type]
     ScanQueueRunner(
@@ -217,7 +235,35 @@ def test_rescan_replaces_rather_than_accumulates(db: Database, engine) -> None:
         second_scan.id
     )  # type: ignore[arg-type]
 
-    assert DetectionRepository(db).list_by_website(website_id) == []
+    # ...while the first scan's history is left intact.
+    assert detections.list_by_website_and_scan(website_id, second_scan.id) == []
+    assert any(
+        d.platform == "Meta Pixel" for d in detections.list_by_website_and_scan(website_id, scan_id)
+    )
+
+
+def test_reprocessing_same_scan_is_idempotent(db: Database, engine) -> None:
+    """Re-running a scan (e.g. after reclaim) replaces its own rows, not dup."""
+    scan_id, website_ids = seed_session(db, ["shop.example"])
+    website_id = website_ids["shop.example"]
+
+    def run() -> None:
+        # Reset the item to pending so the runner reprocesses it.
+        queue = ScanQueueRepository(db)
+        for item in queue.list_by_scan(scan_id):
+            queue.update_status(item.id, "pending")  # type: ignore[arg-type]
+        ScanQueueRunner(
+            db, StubScanner({"shop.example": meta_pixel_outcome("shop.example")}), engine
+        ).run_scan_session(scan_id)
+
+    run()
+    first = DetectionRepository(db).list_by_website_and_scan(website_id, scan_id)
+    run()
+    second = DetectionRepository(db).list_by_website_and_scan(website_id, scan_id)
+
+    assert len(first) == len(second)  # not doubled
+    results = ScanResultRepository(db).list_by_website(website_id)
+    assert len([r for r in results if r.scan_id == scan_id]) == 1  # single result row
 
 
 def test_batching_splits_large_queues(db: Database, engine) -> None:
@@ -242,10 +288,136 @@ def test_already_completed_items_are_not_rescanned(db: Database, engine) -> None
     scanner = StubScanner({domain: clean_outcome(domain) for domain in domains})
     summary = ScanQueueRunner(db, scanner, engine).run_scan_session(scan_id)
 
-    assert summary.total == 1
+    # Only the still-pending domain is scanned; the pre-completed one is not.
     assert scanner.batches == [["b.example"]]
+    # Summary counts are DB-derived, so both items are reflected as completed.
+    assert summary.total == 2
+    assert summary.completed == 2
 
 
 def test_unknown_session_rejected(db: Database, engine) -> None:
     with pytest.raises(ValueError, match="does not exist"):
         ScanQueueRunner(db, StubScanner({}), engine).run_scan_session(9999)
+
+
+# --- D1: interrupted scans must not strand queue items ----------------------
+
+
+def test_stranded_processing_item_is_reclaimed_on_resume(db: Database, engine) -> None:
+    scan_id, _ = seed_session(db, ["a.example", "b.example"])
+    queue = ScanQueueRepository(db)
+
+    # Simulate a crash mid-scan: one item left stuck in 'processing'.
+    stuck = queue.list_by_scan(scan_id)[0]
+    queue.update_status(stuck.id, "processing")  # type: ignore[arg-type]
+
+    scanner = StubScanner({d: clean_outcome(d) for d in ("a.example", "b.example")})
+    ScanQueueRunner(db, scanner, engine).run_scan_session(scan_id)
+
+    statuses = [item.status for item in queue.list_by_scan(scan_id)]
+    assert statuses == ["completed", "completed"]  # nothing left stranded
+
+
+# --- D2: counters must stay correct across a resume -------------------------
+
+
+def test_counters_correct_after_resume(db: Database, engine) -> None:
+    domains = ["a.example", "b.example"]
+    scan_id, _ = seed_session(db, domains)
+    queue = ScanQueueRepository(db)
+
+    # First "run" already completed one item before an interruption.
+    first = queue.list_by_scan(scan_id)[0]
+    queue.update_status(first.id, "completed")  # type: ignore[arg-type]
+
+    scanner = StubScanner({d: clean_outcome(d) for d in domains})
+    summary = ScanQueueRunner(db, scanner, engine).run_scan_session(scan_id)
+
+    # Two domains done in total, not just the one this run scanned.
+    assert summary.completed == 2
+    assert summary.total == 2
+    session = ScanSessionRepository(db).get_by_id(scan_id)
+    assert session.completed_domains == 2  # type: ignore[union-attr]
+
+
+# --- D3: duplicate queued domains ------------------------------------------
+
+
+def test_duplicate_queue_items_both_reach_terminal_status(db: Database, engine) -> None:
+    scan_id, _ = seed_session(db, ["shop.example"])
+    website_id = WebsiteRepository(db).get_by_domain("shop.example").id
+    queue = ScanQueueRepository(db)
+    # Queue the same website a second time.
+    queue.create(scan_id, website_id)  # type: ignore[arg-type]
+
+    scanner = StubScanner({"shop.example": meta_pixel_outcome("shop.example")})
+    ScanQueueRunner(db, scanner, engine).run_scan_session(scan_id)
+
+    statuses = [item.status for item in queue.list_by_scan(scan_id)]
+    assert statuses == ["completed", "completed"]  # neither stranded
+    # The domain is scanned once even though it was queued twice.
+    assert scanner.batches[0].count("shop.example") == 1
+
+
+# --- D4: blocked pages persisted correctly ----------------------------------
+
+
+def test_blocked_site_not_recorded_as_clean(db: Database, engine) -> None:
+    scan_id, website_ids = seed_session(db, ["cf.example"])
+    blocked = ScanOutcome(
+        domain="cf.example",
+        status=STATUS_BLOCKED,
+        artifacts=ScanArtifacts(domain="cf.example", status_code=403, html="<html>no</html>"),
+        error_message="Blocked: server returned HTTP 403.",
+    )
+    summary = ScanQueueRunner(db, StubScanner({"cf.example": blocked}), engine).run_scan_session(
+        scan_id
+    )
+
+    assert summary.blocked == 1
+    assert summary.completed == 0
+    assert summary.websites_with_ads == 0
+
+    queue_status = ScanQueueRepository(db).list_by_scan(scan_id)[0].status
+    assert queue_status == "blocked"
+
+    result = ScanResultRepository(db).get_for_website_in_scan(website_ids["cf.example"], scan_id)
+    assert result is not None
+    assert result.ads_detected is False
+    assert "403" in (result.error_message or "")
+
+
+# --- A1: raw artifacts are persisted ----------------------------------------
+
+
+def test_completed_scan_persists_artifacts(db: Database, engine) -> None:
+    scan_id, website_ids = seed_session(db, ["shop.example"])
+    ScanQueueRunner(
+        db, StubScanner({"shop.example": meta_pixel_outcome("shop.example")}), engine
+    ).run_scan_session(scan_id)
+
+    art = ScanArtifactRepository(db).get_for_website_in_scan(scan_id, website_ids["shop.example"])
+    assert art is not None
+    assert "facebook.com/tr" in " ".join(art.request_urls)
+    assert art.cookie_names == ["_fbp"]
+
+
+def test_artifacts_enable_redetection_without_rescan(db: Database, engine) -> None:
+    """The point of A1: detection can be re-run from stored artifacts."""
+    scan_id, website_ids = seed_session(db, ["shop.example"])
+    website_id = website_ids["shop.example"]
+    ScanQueueRunner(
+        db, StubScanner({"shop.example": meta_pixel_outcome("shop.example")}), engine
+    ).run_scan_session(scan_id)
+
+    stored = ScanArtifactRepository(db).get_for_website_in_scan(scan_id, website_id)
+    # Rebuild the signal map from stored artifacts and re-run detection.
+    replay = ScanArtifacts(
+        domain="shop.example",
+        html=stored.html,
+        request_urls=stored.request_urls,
+        inline_scripts=stored.inline_scripts,
+        cookie_names=stored.cookie_names,
+    )
+    platforms = {d.platform for d in engine.analyze(replay.signal_map())}
+    assert "Meta Pixel" in platforms

@@ -19,9 +19,35 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 # Scan outcome states, mirroring the scan_queue status values in
-# docs/DATABASE_DESIGN.md Section 7.
+# docs/DATABASE_DESIGN.md Section 7, plus "blocked" from
+# docs/PLAYWRIGHT_ENGINE.md ("CAPTCHA and bot-detection walls: ... the scan
+# is marked as 'blocked' rather than producing a false negative").
 STATUS_COMPLETED = "completed"
 STATUS_FAILED = "failed"
+STATUS_BLOCKED = "blocked"
+
+# HTTP status codes that, on their own, indicate the page returned was a
+# bot-block or rate-limit response rather than the real site.
+_BLOCKING_STATUS_CODES = frozenset({403, 429, 503})
+
+# Case-insensitive markers of an interstitial challenge / bot wall in the page
+# body or title. Kept deliberately specific to well-known challenge pages to
+# avoid misclassifying a legitimate site that merely mentions "captcha".
+_BLOCK_CONTENT_MARKERS = (
+    "just a moment...",
+    "attention required! | cloudflare",
+    "cf-browser-verification",
+    "cf-challenge",
+    "checking if the site connection is secure",
+    "please verify you are a human",
+    "enable javascript and cookies to continue",
+    "access denied",
+    "request unsuccessful. incapsula",
+    "ddos protection by",
+    "px-captcha",
+    "recaptcha/api.js",
+    "hcaptcha.com/",
+)
 
 
 @dataclass
@@ -74,6 +100,31 @@ class ScanArtifacts:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def looks_blocked(artifacts: "ScanArtifacts") -> Optional[str]:
+    """Return a reason string if the page looks like a bot-block, else None.
+
+    docs/PLAYWRIGHT_ENGINE.md requires blocked/CAPTCHA responses to be a
+    distinct outcome, "rather than producing a false negative for technology
+    detection". This is the single most damaging silent error mode for the
+    product: a Cloudflare challenge page returns real HTML, passes the
+    not-empty check, matches no ad-tech rules, and would otherwise be stored
+    as a genuine "this business runs no advertising" result -- corrupting
+    exactly the signal the product sells.
+
+    Two independent signals are checked: a blocking HTTP status code, and
+    known challenge-page content markers.
+    """
+    if artifacts.status_code in _BLOCKING_STATUS_CODES:
+        return f"Blocked: server returned HTTP {artifacts.status_code}."
+
+    haystack = artifacts.html.lower() if artifacts.html else ""
+    for marker in _BLOCK_CONTENT_MARKERS:
+        if marker in haystack:
+            return "Blocked: page returned a bot-detection or CAPTCHA challenge."
+
+    return None
 
 
 @dataclass
