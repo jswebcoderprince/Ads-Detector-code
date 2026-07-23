@@ -47,8 +47,9 @@ from src.database.repository import (
     WebsiteRepository,
 )
 from src.detection.engine import DetectionEngine
-from src.scanner.models import STATUS_BLOCKED, STATUS_COMPLETED, ScanOutcome
+from src.scanner.models import STATUS_BLOCKED, STATUS_COMPLETED, ScanArtifacts, ScanOutcome
 from src.scanner.scanner import WebsiteScanner
+from src.scoring.prospect import score_prospect
 from src.utils.logger import get_logger, log_with_context
 
 logger = get_logger("scanner")
@@ -58,6 +59,16 @@ STATUS_PROCESSING = "processing"
 STATUS_FAILED = "failed"
 
 DEFAULT_BATCH_SIZE = 25
+
+
+@dataclass
+class _ResultScores:
+    """The four score fields stored on a completed scan_result."""
+
+    confidence_score: Optional[int]
+    confidence_level: Optional[str]
+    prospect_score: Optional[int]
+    classification: Optional[str]
 
 
 @dataclass
@@ -250,7 +261,7 @@ class ScanQueueRunner:
             )
 
         ads_detected = bool(detections)
-        confidence_score = max((d.confidence for d in detections), default=None)
+        scores = self._score(detections)
 
         # Replace any prior result row for this (website, scan) so a reprocess
         # does not leave a duplicate.
@@ -261,11 +272,98 @@ class ScanQueueRunner:
             website_id=website_id,
             scan_id=scan_session_id,
             ads_detected=ads_detected,
-            confidence_score=confidence_score,
+            confidence_score=scores.confidence_score,
+            confidence_level=scores.confidence_level,
+            prospect_score=scores.prospect_score,
+            classification=scores.classification,
             duration_ms=outcome.duration_ms,
         )
 
         return STATUS_COMPLETED
+
+    def _score(self, detections: list) -> "_ResultScores":
+        """Derive the stored scores for a completed result from its detections.
+
+        Every completed scan_result receives all four: confidence_score,
+        confidence_level, prospect_score, and classification. A completed scan
+        with no detections is a genuine Cold prospect (score 0), which is
+        distinct from a failed/blocked scan that has no scores at all.
+        """
+        confidence_score = max((d.confidence for d in detections), default=None)
+        confidence_level = (
+            self._engine.label_for(confidence_score) if confidence_score is not None else None
+        )
+        prospect = score_prospect(detections)
+        return _ResultScores(
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            prospect_score=prospect.score,
+            classification=prospect.classification,
+        )
+
+    def rescore_from_artifacts(self, scan_session_id: int) -> int:
+        """Re-run detection and scoring from stored artifacts, without scanning.
+
+        Enabled by artifact persistence (Phase 2 A1): every completed scan's
+        raw signals are stored, so detection and prospect scoring can be
+        re-derived after a rule or formula change -- or to backfill results
+        that were persisted before scoring existed -- with no network access
+        and no browser. Returns the number of results re-scored.
+
+        Detections are rewritten (scoped to this scan) and the existing result
+        row's score fields are updated in place; the raw ``ads_detected`` and
+        timing fields are preserved.
+        """
+        website_ids = self._artifacts.website_ids_for_scan(scan_session_id)
+        rescored = 0
+
+        for website_id in website_ids:
+            artifact = self._artifacts.get_for_website_in_scan(scan_session_id, website_id)
+            if artifact is None:
+                continue
+
+            signals = ScanArtifacts(
+                domain="",
+                html=artifact.html,
+                script_urls=artifact.script_urls,
+                inline_scripts=artifact.inline_scripts,
+                request_urls=artifact.request_urls,
+                cookie_names=artifact.cookie_names,
+                response_headers=artifact.response_headers,
+            ).signal_map()
+
+            detections = self._engine.analyze(signals)
+
+            self._detections.delete_by_website_and_scan(website_id, scan_session_id)
+            for detection in detections:
+                self._detections.create(
+                    website_id=website_id,
+                    scan_id=scan_session_id,
+                    platform=detection.platform,
+                    evidence=detection.evidence_json(),
+                    confidence=detection.confidence,
+                )
+
+            scores = self._score(detections)
+            existing = self._results.get_for_website_in_scan(website_id, scan_session_id)
+            if existing is not None:
+                self._results.update_scores(
+                    existing.id,  # type: ignore[arg-type]
+                    confidence_score=scores.confidence_score,
+                    confidence_level=scores.confidence_level,
+                    prospect_score=scores.prospect_score,
+                    classification=scores.classification,
+                )
+                rescored += 1
+
+        log_with_context(
+            logger,
+            logging.INFO,
+            "rescored from artifacts",
+            scan_session_id=scan_session_id,
+            rescored=rescored,
+        )
+        return rescored
 
     def _store_artifacts(self, scan_session_id: int, website_id: int, outcome: ScanOutcome) -> None:
         assert outcome.artifacts is not None

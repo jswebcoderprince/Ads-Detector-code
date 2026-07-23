@@ -81,6 +81,14 @@ class DetectionEngine:
         """Every platform the current ruleset is capable of detecting."""
         return {rule.platform for rule in self._rules}
 
+    def label_for(self, score: int) -> str:
+        """Map a confidence score to its High/Medium/Low label.
+
+        Uses this engine's configured thresholds, so a scan_result's stored
+        ``confidence_level`` matches the labels shown on its detections.
+        """
+        return self._thresholds.label_for(score)
+
     def analyze(
         self, signals: Mapping[str, Iterable[str]], domain: str = ""
     ) -> list[PlatformDetection]:

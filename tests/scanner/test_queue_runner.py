@@ -421,3 +421,96 @@ def test_artifacts_enable_redetection_without_rescan(db: Database, engine) -> No
     )
     platforms = {d.platform for d in engine.analyze(replay.signal_map())}
     assert "Meta Pixel" in platforms
+
+
+# --- Prospect scoring wired into persistence (Phase 3 Stage A -> API) --------
+
+
+def test_live_scan_creates_fully_scored_result(db: Database, engine) -> None:
+    """Every completed result gets confidence_level, prospect_score, classification."""
+    scan_id, website_ids = seed_session(db, ["shop.example"])
+    ScanQueueRunner(
+        db, StubScanner({"shop.example": meta_pixel_outcome("shop.example")}), engine
+    ).run_scan_session(scan_id)
+
+    result = ScanResultRepository(db).get_for_website_in_scan(website_ids["shop.example"], scan_id)
+    assert result is not None
+    assert result.ads_detected is True
+    assert result.confidence_score is not None
+    assert result.confidence_level in ("High", "Medium", "Low")
+    assert result.prospect_score is not None and 0 <= result.prospect_score <= 100
+    assert result.classification in ("Hot", "Warm", "Cold")
+
+
+def test_clean_completed_site_is_cold_zero(db: Database, engine) -> None:
+    """A completed scan with no detections is a Cold prospect scored 0."""
+    scan_id, website_ids = seed_session(db, ["plain.example"])
+    ScanQueueRunner(
+        db, StubScanner({"plain.example": clean_outcome("plain.example")}), engine
+    ).run_scan_session(scan_id)
+
+    result = ScanResultRepository(db).get_for_website_in_scan(website_ids["plain.example"], scan_id)
+    assert result.ads_detected is False
+    assert result.prospect_score == 0
+    assert result.classification == "Cold"
+    assert result.confidence_level is None  # no detections -> no confidence label
+
+
+def test_failed_scan_has_no_scores(db: Database, engine) -> None:
+    """A failed scan carries an error but no prospect/confidence scores."""
+    scan_id, website_ids = seed_session(db, ["broken.example"])
+    ScanQueueRunner(
+        db,
+        StubScanner(
+            {
+                "broken.example": ScanOutcome(
+                    domain="broken.example", status=STATUS_FAILED, error_message="timeout"
+                )
+            }
+        ),
+        engine,
+    ).run_scan_session(scan_id)
+
+    result = ScanResultRepository(db).get_for_website_in_scan(
+        website_ids["broken.example"], scan_id
+    )
+    assert result.error_message == "timeout"
+    assert result.prospect_score is None
+    assert result.classification is None
+    assert result.confidence_level is None
+
+
+def test_backfill_scoring_from_stored_artifacts(db: Database, engine) -> None:
+    """Scores can be re-derived from stored artifacts without re-scanning."""
+    scan_id, website_ids = seed_session(db, ["shop.example"])
+    website_id = website_ids["shop.example"]
+
+    ScanQueueRunner(
+        db, StubScanner({"shop.example": meta_pixel_outcome("shop.example")}), engine
+    ).run_scan_session(scan_id)
+
+    results = ScanResultRepository(db)
+    # Simulate a pre-scoring (Phase 2-era) result: wipe the derived scores,
+    # leaving the stored artifacts intact.
+    original = results.get_for_website_in_scan(website_id, scan_id)
+    results.update_scores(original.id, None, None, None, None)
+    assert results.get_for_website_in_scan(website_id, scan_id).prospect_score is None
+
+    # Backfill uses a scanner that would RAISE if called -- proving no rescan.
+    class ExplodingScanner:
+        def scan_domains(self, domains):  # noqa: ANN001
+            raise AssertionError("backfill must not re-scan")
+
+    runner = ScanQueueRunner(db, ExplodingScanner(), engine)
+    rescored = runner.rescore_from_artifacts(scan_id)
+
+    assert rescored == 1
+    restored = results.get_for_website_in_scan(website_id, scan_id)
+    assert restored.prospect_score is not None
+    assert restored.classification in ("Hot", "Warm", "Cold")
+    assert restored.confidence_level in ("High", "Medium", "Low")
+    # Detections were re-derived from artifacts too.
+    platforms = {
+        d.platform for d in DetectionRepository(db).list_by_website_and_scan(website_id, scan_id)
+    }
+    assert "Meta Pixel" in platforms

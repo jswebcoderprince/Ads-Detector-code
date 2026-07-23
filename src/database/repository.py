@@ -534,6 +534,33 @@ class ScanResultRepository:
         except sqlite3.Error as exc:
             _handle("read scan result", "scan_results", exc)
 
+    def update_scores(
+        self,
+        result_id: int,
+        confidence_score: Optional[int],
+        confidence_level: Optional[str],
+        prospect_score: Optional[int],
+        classification: Optional[str],
+    ) -> Optional[ScanResult]:
+        """Update the derived score fields of an existing result in place.
+
+        Used by backfill scoring (re-derive scores from stored artifacts
+        without re-scanning); the raw ``ads_detected`` / timing fields are
+        left untouched.
+        """
+        try:
+            with self._db.connect() as conn:
+                conn.execute(
+                    "UPDATE scan_results SET confidence_score = ?, "
+                    "confidence_level = ?, prospect_score = ?, classification = ? "
+                    "WHERE id = ?",
+                    (confidence_score, confidence_level, prospect_score, classification, result_id),
+                )
+                conn.commit()
+                return self.get_by_id(result_id)
+        except sqlite3.Error as exc:
+            _handle("update scan result scores", "scan_results", exc)
+
     def get_for_website_in_scan(self, website_id: int, scan_id: int) -> Optional[ScanResult]:
         try:
             with self._db.connect() as conn:
@@ -688,6 +715,18 @@ class ScanArtifactRepository:
                 return self._from_row(row) if row else None
         except sqlite3.Error as exc:
             _handle("read scan artifacts", "scan_artifacts", exc)
+
+    def website_ids_for_scan(self, scan_id: int) -> list[int]:
+        """Website ids that have stored artifacts for a scan (for backfill)."""
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT website_id FROM scan_artifacts WHERE scan_id = ? ORDER BY website_id",
+                    (scan_id,),
+                ).fetchall()
+                return [row["website_id"] for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list scan artifact website ids", "scan_artifacts", exc)
 
     def _from_row(self, row: sqlite3.Row) -> ScanArtifact:
         return ScanArtifact(
