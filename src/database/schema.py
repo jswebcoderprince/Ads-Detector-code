@@ -27,6 +27,13 @@ Additions beyond the literal column lists in DATABASE_DESIGN.md:
     re-scanning every domain (the expensive, blockable operation). HTML is
     zlib-compressed and held as a BLOB; all other captured lists are JSON
     text. Migration 003.
+  - Phase 3 (migrations 005-006, see migrations.py):
+      * ``websites.is_starred`` / ``websites.starred_at`` for the FR-014 star
+        / bookmark system.
+      * ``scan_results.confidence_level`` / ``scan_results.classification``
+        for the FR-008 confidence label and Hot/Warm/Cold prospect
+        classification, stored on scan_results (not a separate
+        confidence_scores table) per PHASE3_DECISIONS.md D-5.
   - Indexes on foreign key columns (scan_queue.scan_id, scan_queue.website_id,
     scan_results.website_id, scan_results.scan_id, detections.website_id,
     notes.website_id, website_tags.website_id, website_tags.tag_id). SQLite
@@ -60,6 +67,8 @@ SCHEMA_STATEMENTS: list[str] = [
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         domain TEXT NOT NULL UNIQUE,
         url TEXT,
+        is_starred BOOLEAN NOT NULL DEFAULT 0,
+        starred_at DATETIME,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     """,
@@ -82,7 +91,9 @@ SCHEMA_STATEMENTS: list[str] = [
         scan_id INTEGER NOT NULL,
         ads_detected BOOLEAN NOT NULL DEFAULT 0,
         confidence_score INTEGER,
+        confidence_level TEXT,
         prospect_score INTEGER,
+        classification TEXT,
         error_message TEXT,
         duration_ms INTEGER,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -200,6 +211,10 @@ INDEX_STATEMENTS: list[str] = [
     "ON detections (website_id, scan_id);",
     "CREATE INDEX IF NOT EXISTS idx_scan_artifacts_scan_id " "ON scan_artifacts (scan_id);",
     "CREATE INDEX IF NOT EXISTS idx_scan_artifacts_website_id " "ON scan_artifacts (website_id);",
+    # FR-014 star filter; FR-012 combined result filtering.
+    "CREATE INDEX IF NOT EXISTS idx_websites_is_starred ON websites (is_starred);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_results_filter "
+    "ON scan_results (scan_id, ads_detected, confidence_score);",
     "CREATE INDEX IF NOT EXISTS idx_notes_website_id ON notes (website_id);",
     "CREATE INDEX IF NOT EXISTS idx_website_tags_website_id ON website_tags (website_id);",
     "CREATE INDEX IF NOT EXISTS idx_website_tags_tag_id ON website_tags (tag_id);",

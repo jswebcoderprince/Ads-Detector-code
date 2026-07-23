@@ -188,9 +188,15 @@ def test_migration_upgrades_a_pre_existing_database(tmp_path) -> None:
     path = str(tmp_path / "legacy.db")
 
     # Simulate the original schema: detections without confidence or scan_id,
-    # scan_results without error_message/duration_ms, and no scan_artifacts.
+    # scan_results without error_message/duration_ms, no scan_artifacts, and
+    # websites without the Phase 3 star columns. (A real database always has a
+    # websites table; migration 005 ALTERs it.)
     with sqlite3.connect(path) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE websites (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "domain TEXT NOT NULL UNIQUE, url TEXT, created_at DATETIME)"
+        )
         conn.execute(
             "CREATE TABLE detections (id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "website_id INTEGER NOT NULL, platform TEXT NOT NULL, "

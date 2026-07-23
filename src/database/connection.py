@@ -51,11 +51,20 @@ class Database:
 
         Migrations run *before* the index statements, because an index may
         reference a column that only a migration adds to an older database.
+
+        Atomicity: an explicit ``BEGIN`` wraps schema creation, migrations, and
+        indexes in a single transaction. Without it, Python's ``sqlite3``
+        module auto-commits DDL (``CREATE``/``ALTER``) outside the transaction,
+        so a migration that failed midway would leave earlier migrations'
+        column changes committed while their version rows rolled back --
+        corrupting the schema-vs-recorded-version invariant. With the explicit
+        ``BEGIN``, a failure anywhere rolls the whole operation back untouched.
         """
         Path(self._database_path).parent.mkdir(parents=True, exist_ok=True)
 
         try:
             with self.connect() as conn:
+                conn.execute("BEGIN")
                 for statement in SCHEMA_STATEMENTS:
                     conn.execute(statement)
                 apply_migrations(conn)

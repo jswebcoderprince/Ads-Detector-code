@@ -111,6 +111,36 @@ def _migration_004_scan_results_error_and_duration(conn: sqlite3.Connection) -> 
         conn.execute("ALTER TABLE scan_results ADD COLUMN duration_ms INTEGER;")
 
 
+def _migration_005_websites_star(conn: sqlite3.Connection) -> None:
+    """Add the FR-014 star / bookmark columns to ``websites``.
+
+    ``is_starred`` defaults to 0 so every existing website is treated as not
+    starred. ``starred_at`` is nullable and set only when a website is
+    starred. See PHASE3_DECISIONS.md D-5 for why the flag lives on
+    ``websites`` rather than a separate table.
+    """
+    if not _has_column(conn, "websites", "is_starred"):
+        conn.execute(
+            "ALTER TABLE websites ADD COLUMN is_starred BOOLEAN NOT NULL DEFAULT 0;"
+        )
+    if not _has_column(conn, "websites", "starred_at"):
+        conn.execute("ALTER TABLE websites ADD COLUMN starred_at DATETIME;")
+
+
+def _migration_006_scan_results_classification(conn: sqlite3.Connection) -> None:
+    """Add ``scan_results.confidence_level`` and ``scan_results.classification``.
+
+    FR-008 / FR-010 / FR-011 require a stored confidence label (High/Medium/
+    Low) and a prospect classification (Hot/Warm/Cold) per result. Both are
+    nullable TEXT; results scored before this migration simply have no label
+    until the row is (re-)scored. See PHASE3_DECISIONS.md D-5.
+    """
+    if not _has_column(conn, "scan_results", "confidence_level"):
+        conn.execute("ALTER TABLE scan_results ADD COLUMN confidence_level TEXT;")
+    if not _has_column(conn, "scan_results", "classification"):
+        conn.execute("ALTER TABLE scan_results ADD COLUMN classification TEXT;")
+
+
 # (version, description, callable). Append only -- never renumber or edit an
 # already-released migration, since databases in the field record versions
 # by number.
@@ -122,6 +152,12 @@ MIGRATIONS: list[tuple[int, str, object]] = [
         4,
         "add scan_results.error_message and duration_ms",
         _migration_004_scan_results_error_and_duration,
+    ),
+    (5, "add websites.is_starred and starred_at", _migration_005_websites_star),
+    (
+        6,
+        "add scan_results.confidence_level and classification",
+        _migration_006_scan_results_classification,
     ),
 ]
 

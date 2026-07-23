@@ -39,10 +39,15 @@ class Website:
     domain: str
     url: Optional[str]
     created_at: Optional[str]
+    is_starred: bool = False
+    starred_at: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Website":
-        return cls(**{k: row[k] for k in row.keys()})
+        data = {k: row[k] for k in row.keys()}
+        if "is_starred" in data:
+            data["is_starred"] = bool(data["is_starred"])
+        return cls(**data)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -76,6 +81,8 @@ class ScanResult:
     error_message: Optional[str]
     duration_ms: Optional[int]
     created_at: Optional[str]
+    confidence_level: Optional[str] = None
+    classification: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "ScanResult":
