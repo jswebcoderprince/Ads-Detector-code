@@ -68,9 +68,11 @@ class CSVProcessor:
 
             if total_rows > self._max_rows:
                 log_with_context(
-                    logger, logging.WARNING,
+                    logger,
+                    logging.WARNING,
                     "csv row count exceeds configured maximum",
-                    file=file_path, max_rows=self._max_rows,
+                    file=file_path,
+                    max_rows=self._max_rows,
                 )
                 break
 
@@ -88,9 +90,7 @@ class CSVProcessor:
 
             for raw_value in chunk[detected_column]:
                 if raw_value is None or (isinstance(raw_value, float)):
-                    invalid_records.append(
-                        InvalidRecord(original_value="", reason="Missing value")
-                    )
+                    invalid_records.append(InvalidRecord(original_value="", reason="Missing value"))
                     continue
 
                 normalized = normalize_domain(str(raw_value))
@@ -102,9 +102,7 @@ class CSVProcessor:
 
                 if not is_valid_domain(normalized):
                     invalid_records.append(
-                        InvalidRecord(
-                            original_value=str(raw_value), reason="Invalid domain"
-                        )
+                        InvalidRecord(original_value=str(raw_value), reason="Invalid domain")
                     )
                     continue
 
@@ -134,8 +132,11 @@ class CSVProcessor:
         )
 
         log_with_context(
-            logger, logging.INFO, "csv upload validated",
-            file=file_path, **result.report(),
+            logger,
+            logging.INFO,
+            "csv upload validated",
+            file=file_path,
+            **result.report(),
         )
 
         return result

@@ -42,8 +42,7 @@ def _build_phase2_database(path: str) -> None:
     """
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    conn.executescript(
-        """
+    conn.executescript("""
         CREATE TABLE schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -79,8 +78,7 @@ def _build_phase2_database(path: str) -> None:
             duration_ms INTEGER,
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
-        """
-    )
+        """)
     # Seed data whose survival across the migration we will assert.
     conn.execute("INSERT INTO scan_sessions (scan_name) VALUES ('Legacy Scan');")
     conn.execute("INSERT INTO websites (domain, url) VALUES ('legacy.com', 'https://legacy.com');")

@@ -20,9 +20,7 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "timestamp": datetime.fromtimestamp(
-                record.created, tz=timezone.utc
-            ).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "level": record.levelname,
             "module": record.name,
             "message": record.getMessage(),
@@ -66,9 +64,7 @@ def get_logger(module_name: str, level: str = "INFO") -> logging.Logger:
     return logger
 
 
-def log_with_context(
-    logger: logging.Logger, level: int, message: str, **context: Any
-) -> None:
+def log_with_context(logger: logging.Logger, level: int, message: str, **context: Any) -> None:
     """Emit a log entry with structured contextual fields.
 
     Example:

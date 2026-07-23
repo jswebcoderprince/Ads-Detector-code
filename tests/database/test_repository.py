@@ -83,7 +83,9 @@ def test_detection_requires_evidence(db: Database) -> None:
 def test_detection_create_and_list_by_website(db: Database) -> None:
     website = WebsiteRepository(db).create(domain="example.com")
     repo = DetectionRepository(db)
-    repo.create(website_id=website.id, platform="Google Ads", evidence="googleadservices.com detected")
+    repo.create(
+        website_id=website.id, platform="Google Ads", evidence="googleadservices.com detected"
+    )
     repo.create(website_id=website.id, platform="Meta Pixel", evidence="fbq() found")
 
     results = repo.list_by_website(website.id)

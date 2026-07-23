@@ -65,8 +65,11 @@ def build_scan_session(
     queued_count = scan_queue_repo.bulk_create(scan_session.id, website_ids)  # type: ignore[arg-type]
 
     log_with_context(
-        logger, logging.INFO, "scan session created from csv upload",
-        scan_session_id=scan_session.id, queued_website_count=queued_count,
+        logger,
+        logging.INFO,
+        "scan session created from csv upload",
+        scan_session_id=scan_session.id,
+        queued_website_count=queued_count,
     )
 
     return ScanSessionBuildResult(

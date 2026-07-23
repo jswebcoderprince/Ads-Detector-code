@@ -496,20 +496,25 @@ class ScanResultRepository:
         prospect_score: Optional[int] = None,
         error_message: Optional[str] = None,
         duration_ms: Optional[int] = None,
+        confidence_level: Optional[str] = None,
+        classification: Optional[str] = None,
     ) -> ScanResult:
         try:
             with self._db.connect() as conn:
                 cursor = conn.execute(
                     "INSERT INTO scan_results "
                     "(website_id, scan_id, ads_detected, confidence_score, "
-                    "prospect_score, error_message, duration_ms) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "confidence_level, prospect_score, classification, "
+                    "error_message, duration_ms) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         website_id,
                         scan_id,
                         int(ads_detected),
                         confidence_score,
+                        confidence_level,
                         prospect_score,
+                        classification,
                         error_message,
                         duration_ms,
                     ),
@@ -700,6 +705,87 @@ class ScanArtifactRepository:
             response_headers=json.loads(row["response_headers"] or "{}"),
             created_at=row["created_at"],
         )
+
+
+class StarRepository:
+    """Star / bookmark operations on the ``websites`` table (FR-014).
+
+    The star flag lives on ``websites`` (columns ``is_starred`` /
+    ``starred_at``) rather than a separate table, per PHASE3_DECISIONS.md D-5.
+    Starring is idempotent: starring an already-starred website is a no-op
+    that leaves the original ``starred_at`` untouched, and likewise for
+    unstarring.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def star(self, website_id: int) -> Website:
+        """Mark a website as starred; set ``starred_at`` if newly starred."""
+        return self._set_star(website_id, starred=True)
+
+    def unstar(self, website_id: int) -> Website:
+        """Remove a website's star and clear ``starred_at``."""
+        return self._set_star(website_id, starred=False)
+
+    def _set_star(self, website_id: int, starred: bool) -> Website:
+        existing = self._get(website_id)
+        if existing is None:
+            raise RepositoryError(f"Website {website_id} does not exist.")
+        try:
+            with self._db.connect() as conn:
+                if starred:
+                    # Preserve the original starred_at if already starred.
+                    conn.execute(
+                        "UPDATE websites SET is_starred = 1, "
+                        "starred_at = COALESCE(starred_at, CURRENT_TIMESTAMP) "
+                        "WHERE id = ?",
+                        (website_id,),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE websites SET is_starred = 0, starred_at = NULL WHERE id = ?",
+                        (website_id,),
+                    )
+                conn.commit()
+        except sqlite3.Error as exc:
+            _handle("update star status", "websites", exc)
+        return self._get(website_id)  # type: ignore[return-value]
+
+    def is_starred(self, website_id: int) -> bool:
+        website = self._get(website_id)
+        return bool(website.is_starred) if website else False
+
+    def list_starred(self, limit: int = 100, offset: int = 0) -> list[Website]:
+        """Starred websites, most recently starred first (paginated)."""
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM websites WHERE is_starred = 1 "
+                    "ORDER BY starred_at DESC, id LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
+                return [Website.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list starred websites", "websites", exc)
+
+    def count_starred(self) -> int:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM websites WHERE is_starred = 1"
+                ).fetchone()
+                return int(row["n"])
+        except sqlite3.Error as exc:
+            _handle("count starred websites", "websites", exc)
+
+    def _get(self, website_id: int) -> Optional[Website]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute("SELECT * FROM websites WHERE id = ?", (website_id,)).fetchone()
+                return Website.from_row(row) if row else None
+        except sqlite3.Error as exc:
+            _handle("read website", "websites", exc)
 
 
 class TagRepository:

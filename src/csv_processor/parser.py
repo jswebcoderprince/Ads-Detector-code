@@ -33,9 +33,7 @@ def read_header(file_path: str) -> list[str]:
     return list(header_df.columns)
 
 
-def read_chunks(
-    file_path: str, chunk_size: int = DEFAULT_CHUNK_SIZE
-) -> Iterator[pd.DataFrame]:
+def read_chunks(file_path: str, chunk_size: int = DEFAULT_CHUNK_SIZE) -> Iterator[pd.DataFrame]:
     """Yield the CSV as a sequence of DataFrame chunks.
 
     Raises:

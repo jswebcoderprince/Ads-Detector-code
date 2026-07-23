@@ -120,9 +120,7 @@ def _migration_005_websites_star(conn: sqlite3.Connection) -> None:
     ``websites`` rather than a separate table.
     """
     if not _has_column(conn, "websites", "is_starred"):
-        conn.execute(
-            "ALTER TABLE websites ADD COLUMN is_starred BOOLEAN NOT NULL DEFAULT 0;"
-        )
+        conn.execute("ALTER TABLE websites ADD COLUMN is_starred BOOLEAN NOT NULL DEFAULT 0;")
     if not _has_column(conn, "websites", "starred_at"):
         conn.execute("ALTER TABLE websites ADD COLUMN starred_at DATETIME;")
 

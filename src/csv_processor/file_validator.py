@@ -30,14 +30,10 @@ def validate_file(file_path: str, max_file_size_mb: int) -> None:
     path = Path(file_path)
 
     if not path.exists() or not path.is_file():
-        raise InvalidFileError(
-            "Unable to process this CSV file. Please upload a valid file."
-        )
+        raise InvalidFileError("Unable to process this CSV file. Please upload a valid file.")
 
     if path.suffix.lower() != ALLOWED_EXTENSION:
-        raise InvalidFileError(
-            "Unsupported file format. Please upload a CSV file."
-        )
+        raise InvalidFileError("Unsupported file format. Please upload a CSV file.")
 
     file_size_bytes = path.stat().st_size
     if file_size_bytes == 0:
@@ -45,6 +41,4 @@ def validate_file(file_path: str, max_file_size_mb: int) -> None:
 
     max_bytes = max_file_size_mb * 1024 * 1024
     if file_size_bytes > max_bytes:
-        raise FileTooLargeError(
-            f"File exceeds the maximum allowed size of {max_file_size_mb} MB."
-        )
+        raise FileTooLargeError(f"File exceeds the maximum allowed size of {max_file_size_mb} MB.")
