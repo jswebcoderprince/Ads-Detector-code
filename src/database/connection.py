@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from src.database.migrations import apply_migrations
 from src.database.schema import INDEX_STATEMENTS, SCHEMA_STATEMENTS
 from src.utils.logger import get_logger
 
@@ -44,8 +45,12 @@ class Database:
     def initialize(self) -> None:
         """Create the database file and all tables/indexes if they do not exist.
 
-        Safe to call on every application startup: all statements use
-        ``IF NOT EXISTS`` and are therefore idempotent.
+        Safe to call on every application startup: all schema statements use
+        ``IF NOT EXISTS`` and migrations are recorded by version, so the whole
+        operation is idempotent.
+
+        Migrations run *before* the index statements, because an index may
+        reference a column that only a migration adds to an older database.
         """
         Path(self._database_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -53,6 +58,7 @@ class Database:
             with self.connect() as conn:
                 for statement in SCHEMA_STATEMENTS:
                     conn.execute(statement)
+                apply_migrations(conn)
                 for statement in INDEX_STATEMENTS:
                     conn.execute(statement)
                 conn.commit()

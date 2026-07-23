@@ -73,6 +73,8 @@ class ScanResult:
     ads_detected: bool
     confidence_score: Optional[int]
     prospect_score: Optional[int]
+    error_message: Optional[str]
+    duration_ms: Optional[int]
     created_at: Optional[str]
 
     @classmethod
@@ -89,13 +91,43 @@ class ScanResult:
 class Detection:
     id: Optional[int]
     website_id: int
+    scan_id: Optional[int]
     platform: str
     evidence: str
+    confidence: Optional[int]
     detected_at: Optional[str]
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Detection":
         return cls(**{k: row[k] for k in row.keys()})
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class ScanArtifact:
+    """Raw captured signals for one website in one scan.
+
+    ``html`` is stored zlib-compressed as a BLOB; the list/dict fields are
+    stored as JSON text. ``ScanArtifactRepository`` handles the
+    (de)compression and (de)serialization, so callers work with a plain
+    decompressed string and Python lists/dicts.
+    """
+
+    id: Optional[int]
+    scan_id: int
+    website_id: int
+    final_url: Optional[str]
+    status_code: Optional[int]
+    load_time_ms: Optional[int]
+    html: str
+    script_urls: list[str]
+    inline_scripts: list[str]
+    request_urls: list[str]
+    cookie_names: list[str]
+    response_headers: dict[str, str]
+    created_at: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -1,0 +1,99 @@
+# TikTok, LinkedIn, Pinterest, and Snap detection rules.
+#
+# Signals from docs/DETECTION_ENGINE.md Sections 10 and 12, plus the
+# platform list in Section 7 ("Supported Detection Platforms").
+# Weight bands are documented in google.yaml.
+
+- id: TIKTOK_PIXEL_001
+  platform: TikTok Pixel
+  type: network
+  pattern: analytics.tiktok.com
+  weight: 92
+  description: TikTok analytics and pixel host.
+
+- id: TIKTOK_PIXEL_002
+  platform: TikTok Pixel
+  type: javascript
+  match: regex
+  pattern: "ttq\\s*\\."
+  weight: 85
+  description: TikTok pixel ttq object usage in page scripts.
+
+- id: TIKTOK_PIXEL_003
+  platform: TikTok Pixel
+  type: cookie
+  pattern: _ttp
+  weight: 55
+  description: TikTok pixel identifier cookie.
+
+- id: LINKEDIN_INSIGHT_001
+  platform: LinkedIn Insight Tag
+  type: javascript
+  pattern: snap.licdn.com
+  weight: 92
+  description: LinkedIn Insight Tag script host.
+
+- id: LINKEDIN_INSIGHT_002
+  platform: LinkedIn Insight Tag
+  type: network
+  pattern: px.ads.linkedin.com
+  weight: 90
+  description: LinkedIn ads pixel endpoint.
+
+- id: LINKEDIN_INSIGHT_003
+  platform: LinkedIn Insight Tag
+  type: javascript
+  pattern: _linkedin_partner_id
+  weight: 85
+  description: LinkedIn partner ID variable declared in page scripts.
+
+- id: LINKEDIN_INSIGHT_004
+  platform: LinkedIn Insight Tag
+  type: cookie
+  pattern: li_sugr
+  weight: 45
+  description: LinkedIn browser identifier cookie.
+
+- id: PINTEREST_TAG_001
+  platform: Pinterest Tag
+  type: network
+  pattern: ct.pinterest.com
+  weight: 92
+  description: Pinterest conversion tracking endpoint.
+
+- id: PINTEREST_TAG_002
+  platform: Pinterest Tag
+  type: javascript
+  pattern: s.pinimg.com/ct/core.js
+  weight: 90
+  description: Pinterest conversion tag script.
+
+- id: PINTEREST_TAG_003
+  platform: Pinterest Tag
+  type: javascript
+  match: regex
+  pattern: "pintrk\\s*\\("
+  weight: 85
+  description: Pinterest pintrk() tracking call.
+
+- id: SNAP_PIXEL_001
+  platform: Snap Pixel
+  type: javascript
+  pattern: sc-static.net/scevent.min.js
+  weight: 92
+  description: Snap Pixel script.
+
+- id: SNAP_PIXEL_002
+  platform: Snap Pixel
+  type: network
+  pattern: tr.snapchat.com
+  weight: 90
+  description: Snap Pixel tracking endpoint.
+
+- id: SNAP_PIXEL_003
+  platform: Snap Pixel
+  type: javascript
+  match: regex
+  pattern: "snaptr\\s*\\("
+  weight: 85
+  description: Snap Pixel snaptr() tracking call.

@@ -1,0 +1,40 @@
+# Microsoft Advertising (UET) detection rules.
+#
+# Signals from docs/DETECTION_ENGINE.md Section 11 ("Microsoft UET
+# Detection"). Weight bands are documented in google.yaml.
+
+- id: MICROSOFT_UET_001
+  platform: Microsoft Advertising
+  type: network
+  pattern: bat.bing.com
+  weight: 92
+  description: Microsoft UET tracking host.
+
+- id: MICROSOFT_UET_002
+  platform: Microsoft Advertising
+  type: javascript
+  pattern: bat.bing.com/bat.js
+  weight: 90
+  description: Microsoft UET tag script.
+
+- id: MICROSOFT_UET_003
+  platform: Microsoft Advertising
+  type: javascript
+  match: regex
+  pattern: "uetq\\s*[=.]"
+  weight: 82
+  description: Microsoft UET queue object usage in page scripts.
+
+- id: MICROSOFT_UET_004
+  platform: Microsoft Advertising
+  type: cookie
+  pattern: _uetsid
+  weight: 55
+  description: Microsoft UET session cookie.
+
+- id: MICROSOFT_UET_005
+  platform: Microsoft Advertising
+  type: cookie
+  pattern: _uetvid
+  weight: 50
+  description: Microsoft UET visitor cookie.

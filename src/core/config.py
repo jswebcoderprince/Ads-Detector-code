@@ -40,8 +40,11 @@ class Config:
     scanner_timeout_seconds: int
     scanner_max_redirects: int
     scanner_user_agent: str
+    scanner_allow_http_fallback: bool
 
     detection_ruleset_path: str
+    detection_confidence_high_threshold: int
+    detection_confidence_medium_threshold: int
 
     csv_max_file_size_mb: int
     csv_max_rows: int
@@ -76,6 +79,8 @@ _REQUIRED_KEYS = (
     "SCANNER_MAX_REDIRECTS",
     "SCANNER_USER_AGENT",
     "DETECTION_RULESET_PATH",
+    "DETECTION_CONFIDENCE_HIGH_THRESHOLD",
+    "DETECTION_CONFIDENCE_MEDIUM_THRESHOLD",
     "CSV_MAX_FILE_SIZE_MB",
     "CSV_MAX_ROWS",
     "EXPORT_MAX_ROWS",
@@ -86,6 +91,8 @@ _INT_KEYS = (
     "SCANNER_MAX_CONCURRENT_SCANS",
     "SCANNER_TIMEOUT_SECONDS",
     "SCANNER_MAX_REDIRECTS",
+    "DETECTION_CONFIDENCE_HIGH_THRESHOLD",
+    "DETECTION_CONFIDENCE_MEDIUM_THRESHOLD",
     "CSV_MAX_FILE_SIZE_MB",
     "CSV_MAX_ROWS",
     "EXPORT_MAX_ROWS",
@@ -115,9 +122,20 @@ def _coerce_int(key: str, value: Any) -> int:
     try:
         return int(value)
     except (TypeError, ValueError) as exc:
-        raise ConfigError(
-            f"Configuration key '{key}' must be an integer, got: {value!r}"
-        ) from exc
+        raise ConfigError(f"Configuration key '{key}' must be an integer, got: {value!r}") from exc
+
+
+def _coerce_bool(value: Any, default: bool) -> bool:
+    """Interpret a config value as a boolean.
+
+    Accepts real booleans (from YAML) and common string forms (from .env or
+    environment variables, which are always strings). Absent/empty -> default.
+    """
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def load_config(
@@ -140,9 +158,7 @@ def load_config(
 
     missing = [key for key in _REQUIRED_KEYS if key not in merged or merged[key] in (None, "")]
     if missing:
-        raise ConfigError(
-            "Missing required configuration keys: " + ", ".join(sorted(missing))
-        )
+        raise ConfigError("Missing required configuration keys: " + ", ".join(sorted(missing)))
 
     for key in _INT_KEYS:
         merged[key] = _coerce_int(key, merged[key])
@@ -154,6 +170,18 @@ def load_config(
     if merged["CSV_MAX_FILE_SIZE_MB"] <= 0:
         raise ConfigError("CSV_MAX_FILE_SIZE_MB must be a positive integer")
 
+    # docs/CONFIDENCE_SCORING.md requires High/Medium/Low boundaries to be
+    # configurable without code changes. Validated here rather than at first
+    # use so a bad threshold fails at startup, not mid-scan.
+    high = merged["DETECTION_CONFIDENCE_HIGH_THRESHOLD"]
+    medium = merged["DETECTION_CONFIDENCE_MEDIUM_THRESHOLD"]
+    if not 1 <= medium < high <= 100:
+        raise ConfigError(
+            "Confidence thresholds must satisfy "
+            "1 <= DETECTION_CONFIDENCE_MEDIUM_THRESHOLD < "
+            f"DETECTION_CONFIDENCE_HIGH_THRESHOLD <= 100; got medium={medium}, high={high}"
+        )
+
     return Config(
         app_env=str(merged["APP_ENV"]),
         app_log_level=str(merged["APP_LOG_LEVEL"]).upper(),
@@ -163,7 +191,12 @@ def load_config(
         scanner_timeout_seconds=merged["SCANNER_TIMEOUT_SECONDS"],
         scanner_max_redirects=merged["SCANNER_MAX_REDIRECTS"],
         scanner_user_agent=str(merged["SCANNER_USER_AGENT"]),
+        scanner_allow_http_fallback=_coerce_bool(
+            merged.get("SCANNER_ALLOW_HTTP_FALLBACK"), default=True
+        ),
         detection_ruleset_path=str(merged["DETECTION_RULESET_PATH"]),
+        detection_confidence_high_threshold=high,
+        detection_confidence_medium_threshold=medium,
         csv_max_file_size_mb=merged["CSV_MAX_FILE_SIZE_MB"],
         csv_max_rows=merged["CSV_MAX_ROWS"],
         export_max_rows=merged["EXPORT_MAX_ROWS"],

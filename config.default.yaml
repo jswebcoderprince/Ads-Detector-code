@@ -12,8 +12,20 @@ SCANNER_MAX_CONCURRENT_SCANS: 5
 SCANNER_TIMEOUT_SECONDS: 30
 SCANNER_MAX_REDIRECTS: 5
 SCANNER_USER_AGENT: "AdsDetectorBot/1.0"
+# Retry https:// over http:// on a connection-level failure (FR-006).
+SCANNER_ALLOW_HTTP_FALLBACK: true
 
 DETECTION_RULESET_PATH: src/detection/rules
+
+# Confidence bands, per FR-008_CONFIDENCE_SCORING.md:
+#   High   >= 80
+#   Medium >= 50
+#   Low     < 50  (down to 1; 0 means "not detected")
+# FR-008 is authoritative (it is the only spec with acceptance criteria);
+# the design docs were reconciled to match. Change these two values to
+# switch bands, no code change needed.
+DETECTION_CONFIDENCE_HIGH_THRESHOLD: 80
+DETECTION_CONFIDENCE_MEDIUM_THRESHOLD: 50
 
 CSV_MAX_FILE_SIZE_MB: 25
 CSV_MAX_ROWS: 100000
