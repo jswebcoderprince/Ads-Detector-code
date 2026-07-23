@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from src.api.jobs import ScanLauncher, ThreadScanLauncher
@@ -38,6 +39,9 @@ from src.api.schemas import error_envelope
 from src.core.config import Config, load_config
 from src.database.connection import Database
 from src.database.repository import RepositoryError
+from src.utils.logger import get_logger
+
+logger = get_logger("api")
 
 
 class HTMLSafeJSONResponse(JSONResponse):
@@ -64,6 +68,68 @@ _ERROR_CODES: dict[int, str] = {
     422: "VALIDATION_ERROR",
     500: "INTERNAL_ERROR",
 }
+
+
+# Content-Security-Policy tuned for this app's local, single-origin UI. Every
+# resource is same-origin (``default-src 'self'``): the only script is the
+# vendored ``/static/js/htmx.min.js`` and all HTMX fetches are same-origin.
+#
+# Pragmatic allowances (Track B "compatible with existing HTMX + inline UI"):
+#   * style-src 'unsafe-inline'  -- the templates use inline ``style="..."``
+#     attributes throughout.
+#   * script-src 'unsafe-inline' 'unsafe-eval' -- HTMX evaluates its ``hx-on``
+#     attribute handlers, which a strict policy would block.
+# These weaken CSP's XSS mitigation, but output is already encoded on two
+# layers (Jinja2 autoescape + HTMLSafeJSONResponse), and tightening the policy
+# (nonces / removing 'unsafe-*') is tracked as a future limitation.
+_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "form-action 'self'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'"
+)
+
+# Static security response headers applied to every response (API and web).
+_SECURITY_HEADERS: dict[str, str] = {
+    "Content-Security-Policy": _CSP,
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "geolocation=(), microphone=(), camera=(), payment=(), usb=()",
+}
+
+
+def _install_security(app: FastAPI) -> None:
+    """Wire same-origin CORS and static security headers.
+
+    CORS is explicit and locked down: no origins are allowed, so no
+    ``Access-Control-Allow-Origin`` is ever emitted and cross-origin browser
+    calls are refused. Same-origin requests are unaffected (CORS does not apply
+    to them). No wildcard, no credentials.
+
+    Security headers are added by a lightweight HTTP middleware so they ride on
+    every successful response and every handled-error envelope, for both the
+    JSON API and the server-rendered HTMX pages (one shared app instance).
+    """
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[],  # deny all cross-origin; never "*"
+        allow_credentials=False,
+        allow_methods=[],
+        allow_headers=[],
+    )
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        for header, value in _SECURITY_HEADERS.items():
+            response.headers.setdefault(header, value)
+        return response
 
 
 def _default_launcher(db: Database, config: Config) -> ScanLauncher:
@@ -120,6 +186,8 @@ def create_app(
     app.state.config = config
     app.state.scan_launcher = scan_launcher
 
+    _install_security(app)
+
     for module in (
         dashboard,
         results,
@@ -165,4 +233,20 @@ def _install_error_handlers(app: FastAPI) -> None:
         return HTMLSafeJSONResponse(
             status_code=500,
             content=error_envelope(str(exc), "DATABASE_ERROR"),
+        )
+
+    @app.exception_handler(Exception)
+    async def _unexpected_error(request: Request, exc: Exception):
+        # Catch-all for anything the specific handlers above did not claim
+        # (more-specific handlers win by exception type, so HTTPException,
+        # validation, and RepositoryError still route to their own handlers).
+        # The real error is logged server-side; the client gets a generic,
+        # non-leaking envelope.
+        logger.error(
+            "unhandled exception",
+            extra={"context": {"path": request.url.path, "error": str(exc)}},
+        )
+        return HTMLSafeJSONResponse(
+            status_code=500,
+            content=error_envelope("Internal server error", "INTERNAL_ERROR"),
         )

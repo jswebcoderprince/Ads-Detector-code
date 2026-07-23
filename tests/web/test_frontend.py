@@ -167,6 +167,36 @@ def test_dashboard_live_fragment_stops_when_scan_finishes(client, db) -> None:
     assert 'hx-trigger="every 3s"' not in idle
 
 
+# --- Security headers (Phase 5, Track B) ------------------------------------
+
+
+def test_web_pages_have_security_headers(client) -> None:
+    resp = client.get("/dashboard")
+    assert resp.status_code == 200
+    for header in (
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "referrer-policy",
+        "permissions-policy",
+    ):
+        assert header in resp.headers, f"missing {header}"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_static_assets_have_security_headers(client) -> None:
+    resp = client.get("/static/js/htmx.min.js")
+    assert resp.status_code == 200
+    assert "content-security-policy" in resp.headers
+
+
+def test_html_fragment_has_security_headers(client, db) -> None:
+    resp = client.get("/fragments/notifications/badge")
+    assert resp.status_code == 200
+    assert resp.headers["x-frame-options"] == "DENY"
+
+
 # --- Notifications (Phase 5, Track A) ---------------------------------------
 
 
