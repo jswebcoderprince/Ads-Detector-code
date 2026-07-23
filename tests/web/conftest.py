@@ -11,7 +11,18 @@ from src.web.app import create_full_app
 
 
 class FakeLauncher:
+    """Stands in for the real launcher: marks the session 'processing' on start
+    (as the real launcher does) without running a browser."""
+
+    def __init__(self, db) -> None:
+        self._db = db
+        self.started: list[int] = []
+
     def start(self, scan_id: int) -> bool:
+        from src.database.repository import ScanSessionRepository
+
+        self.started.append(scan_id)
+        ScanSessionRepository(self._db).update_status(scan_id, status="processing")
         return True
 
     def stop(self, scan_id: int) -> bool:
@@ -29,6 +40,11 @@ def db(tmp_path) -> Database:
 
 
 @pytest.fixture()
-def client(db: Database) -> TestClient:
-    app = create_full_app(db=db, config=load_config(), scan_launcher=FakeLauncher())
+def launcher(db: Database) -> FakeLauncher:
+    return FakeLauncher(db)
+
+
+@pytest.fixture()
+def client(db: Database, launcher: FakeLauncher) -> TestClient:
+    app = create_full_app(db=db, config=load_config(), scan_launcher=launcher)
     return TestClient(app)

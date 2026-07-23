@@ -293,3 +293,130 @@ def test_tag_markup_is_escaped_in_html(client, db) -> None:
     resp = client.post(f"/fragments/websites/{wid}/tags", data={"tag_name": "<b>x</b>"})
     assert "<b>x</b>" not in resp.text
     assert "&lt;b&gt;" in resp.text
+
+
+# ============================================================================
+# Polish pass: Start Scan button + states, filter persistence
+# ============================================================================
+
+
+def _queue(db, scan_id, n):
+    ids = []
+    for i in range(n):
+        w = WebsiteRepository(db).create(domain=f"q{scan_id}-{i}.com")
+        ScanQueueRepository(db).create(scan_id, w.id)
+        ids.append(ScanQueueRepository(db).list_by_scan(scan_id)[-1].id)
+    return ids
+
+
+# --- Item 1: Start Scan button + states -------------------------------------
+
+
+def test_pending_scan_shows_start_button_and_no_polling(client, db) -> None:
+    scan = make_scan(db, "Ready")
+    _queue(db, scan, 3)
+    html = client.get(f"/scans/{scan}/progress").text
+    assert "Start scan" in html
+    assert "Pending" in html
+    assert "every 2s" not in html  # not polling until started
+
+
+def test_start_button_starts_scan_and_begins_polling(client, db, launcher) -> None:
+    scan = make_scan(db, "GoScan")
+    _queue(db, scan, 2)
+
+    frag = client.post(f"/fragments/scans/{scan}/start").text
+    assert launcher.started == [scan]  # existing launcher mechanism used
+    assert "Running" in frag
+    assert "every 2s" in frag  # now polling
+    assert "Start scan" not in frag  # button gone
+
+
+def test_completed_scan_state(client, db) -> None:
+    scan = make_scan(db, "Fin")
+    ScanSessionRepository(db).update_status(
+        scan, status="completed", completed_domains=2, failed_domains=0
+    )
+    ids = _queue(db, scan, 2)
+    q = ScanQueueRepository(db)
+    for i in ids:
+        q.update_status(i, "completed")
+
+    html = client.get(f"/scans/{scan}/progress").text
+    assert "Completed" in html
+    assert "View results" in html
+    assert "Start scan" not in html
+    assert "every 2s" not in html
+
+
+def test_failed_scan_state(client, db) -> None:
+    """A finished scan where every item failed reads as Failed, not Completed."""
+    scan = make_scan(db, "AllFail")
+    ScanSessionRepository(db).update_status(scan, status="completed")
+    ids = _queue(db, scan, 2)
+    q = ScanQueueRepository(db)
+    for i in ids:
+        q.update_status(i, "failed")
+
+    html = client.get(f"/scans/{scan}/progress").text
+    assert "Failed" in html
+    assert "every 2s" not in html
+
+
+def test_start_unknown_scan_404(client) -> None:
+    assert client.post("/fragments/scans/9999/start").status_code == 404
+
+
+# --- Item 3: filter persistence ---------------------------------------------
+
+
+def test_pagination_preserves_active_filter(client, db) -> None:
+    """Server combines page + filter, so an included filter survives paging."""
+    scan = make_scan(db, "Paged")
+    for i in range(30):
+        seed_result(db, scan, f"high{i}.com", confidence_level="High")
+    for i in range(5):
+        seed_result(db, scan, f"low{i}.com", confidence_level="Low")
+
+    p1 = client.get(f"/fragments/results?scan_id={scan}&confidence=High&page=1").text
+    p2 = client.get(f"/fragments/results?scan_id={scan}&confidence=High&page=2").text
+    # 30 High rows / page_size 25 -> page 2 has the remaining 5, still no Low.
+    assert "Matching results: <strong>30</strong>" in p1
+    assert "low" not in p2  # filter preserved on page 2
+    assert "Page 2 of 2" in p2
+
+
+def test_results_fragment_sets_push_url_with_filters(client, db) -> None:
+    scan = make_scan(db, "Push")
+    seed_result(db, scan, "a.com", confidence_level="High")
+    resp = client.get(f"/fragments/results?scan_id={scan}&confidence=High&search=a&sort=domain")
+    push = resp.headers.get("HX-Push-Url", "")
+    assert push.startswith("/results?")
+    assert f"scan_id={scan}" in push
+    assert "confidence=High" in push
+    assert "search=a" in push
+    assert "sort=domain" in push
+
+
+def test_push_url_roundtrips_to_same_filtered_view(client, db) -> None:
+    scan = make_scan(db, "Round")
+    seed_result(db, scan, "high.com", confidence_level="High")
+    seed_result(db, scan, "low.com", confidence_level="Low")
+
+    resp = client.get(f"/fragments/results?scan_id={scan}&confidence=High")
+    pushed = resp.headers["HX-Push-Url"]
+    # Following the pushed URL as a full page reproduces the filtered view.
+    full = client.get(pushed).text
+    assert "high.com" in full and "low.com" not in full
+
+
+def test_results_page_prefills_filter_state(client, db) -> None:
+    scan = make_scan(db, "Prefill")
+    seed_result(db, scan, "roof.com", confidence_level="High")
+    html = client.get(f"/results?scan_id={scan}&search=roof&confidence=High&sort=domain").text
+    # Search box carries the term; the High confidence checkbox is checked;
+    # the sort option is selected.
+    assert 'value="roof"' in html
+    assert 'value="High"' in html and "checked" in html
+    assert '<option value="domain" selected' in html
+    assert "roof.com" in html

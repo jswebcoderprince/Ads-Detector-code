@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import tempfile
 from typing import Optional
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -145,15 +146,37 @@ def _progress_context(request: Request, scan_id: int) -> Optional[dict]:
     pending = counts.get("pending", 0)
     processing = counts.get("processing", 0)
     done = completed + failed + blocked
+
+    # Derive a single display state (FR-005 / FR-010 scan status).
+    #   pending   -> not started; user can start it
+    #   running   -> a scan is actively processing the queue
+    #   cancelled -> the user stopped it
+    #   failed    -> it finished but nothing completed (every item failed)
+    #   completed -> it finished with at least one success
+    is_finished = scan.status in ("completed", "cancelled") or (total > 0 and done >= total)
+    if scan.status == "processing":
+        state = "running"
+    elif scan.status == "cancelled":
+        state = "cancelled"
+    elif not is_finished:
+        state = "pending"
+    elif total > 0 and completed == 0 and (failed + blocked) > 0:
+        state = "failed"
+    else:
+        state = "completed"
+
     return {
         "scan": scan,
+        "state": state,
         "total": total,
         "completed": completed,
         "failed": failed,
         "blocked": blocked,
         "remaining": pending + processing,
         "percent": round((done / total) * 100) if total else 0,
-        "finished": scan.status in ("completed", "cancelled") or (total > 0 and done >= total),
+        "running": state == "running",
+        "startable": state == "pending",
+        "finished": state in ("completed", "failed", "cancelled"),
     }
 
 
@@ -170,6 +193,24 @@ def scan_progress_fragment(request: Request, scan_id: int) -> HTMLResponse:
     ctx = _progress_context(request, scan_id)
     if ctx is None:
         return HTMLResponse("", status_code=404)
+    return _render(request, "components/_progress.html", scan_id=scan_id, **ctx)
+
+
+@router.post("/fragments/scans/{scan_id}/start", response_class=HTMLResponse)
+def start_scan_fragment(request: Request, scan_id: int) -> HTMLResponse:
+    """Start a scan from the progress page, then return the progress fragment.
+
+    Uses the same ``scan_launcher`` on ``app.state`` that the JSON endpoint
+    ``POST /api/scans/{id}/start`` uses -- one start mechanism, not two. HTMX
+    swaps the returned fragment in, which then begins polling because the
+    scan's state is now 'running'.
+    """
+    ctx = _progress_context(request, scan_id)
+    if ctx is None:
+        return HTMLResponse("", status_code=404)
+    if ctx["startable"]:
+        request.app.state.scan_launcher.start(scan_id)
+        ctx = _progress_context(request, scan_id)  # refresh: now running
     return _render(request, "components/_progress.html", scan_id=scan_id, **ctx)
 
 
@@ -206,6 +247,35 @@ def _build_filter(
 def _results_context(request: Request, result_filter: ResultFilter) -> dict:
     page = ResultQueryService(_db(request)).query(result_filter)
     return {"page_data": page, "filter": result_filter}
+
+
+def _results_querystring(f: ResultFilter) -> str:
+    """Canonical /results query string for a filter, for browser-URL persistence.
+
+    Mirrors exactly the query params ``results_page`` reads, so a URL pushed
+    after an HTMX swap re-renders the same filtered/paginated view on refresh,
+    share, or browser back/forward.
+    """
+    params: list[tuple[str, str]] = [("scan_id", str(f.scan_id))]
+    if f.search:
+        params.append(("search", f.search))
+    if f.sort:
+        params.append(("sort", f.sort))
+    if f.page and f.page > 1:
+        params.append(("page", str(f.page)))
+    if f.ads_detected:
+        params.append(("ads_detected", "on"))
+    if f.starred:
+        params.append(("starred", "on"))
+    for level in f.confidence_levels:
+        params.append(("confidence", level))
+    for platform in f.platforms:
+        params.append(("platforms", platform))
+    if f.min_prospect_score is not None:
+        params.append(("min_score", str(f.min_prospect_score)))
+    if f.max_prospect_score is not None:
+        params.append(("max_score", str(f.max_prospect_score)))
+    return urlencode(params)
 
 
 @router.get("/results", response_class=HTMLResponse)
@@ -277,7 +347,11 @@ def results_fragment(
         max_score,
     )
     ctx = _results_context(request, result_filter)
-    return _render(request, "components/_results_table.html", scan_id=scan_id, **ctx)
+    response = _render(request, "components/_results_table.html", scan_id=scan_id, **ctx)
+    # Reflect the active filter + page in the browser URL so a refresh, share,
+    # or back/forward restores the same view (filter persistence).
+    response.headers["HX-Push-Url"] = "/results?" + _results_querystring(result_filter)
+    return response
 
 
 # --- Domain detail ----------------------------------------------------------
