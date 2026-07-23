@@ -1,0 +1,50 @@
+# Meta (Facebook) Pixel detection rules.
+#
+# Signals from docs/DETECTION_ENGINE.md Section 9 ("Meta Pixel Detection").
+# Weight bands are documented in google.yaml.
+
+- id: META_PIXEL_001
+  platform: Meta Pixel
+  type: network
+  pattern: facebook.com/tr
+  weight: 92
+  description: Meta Pixel tracking beacon endpoint.
+
+- id: META_PIXEL_002
+  platform: Meta Pixel
+  type: javascript
+  pattern: connect.facebook.net
+  weight: 90
+  description: Meta Pixel script host.
+
+- id: META_PIXEL_003
+  platform: Meta Pixel
+  type: javascript
+  match: regex
+  pattern: "fbq\\s*\\("
+  weight: 85
+  description: >-
+    Meta Pixel fbq() call. Matched with a regex allowing whitespace so that
+    minified and formatted variants both match.
+
+- id: META_PIXEL_004
+  platform: Meta Pixel
+  type: cookie
+  pattern: _fbp
+  weight: 55
+  description: Meta browser identifier cookie.
+
+- id: META_PIXEL_005
+  platform: Meta Pixel
+  type: cookie
+  pattern: _fbc
+  weight: 50
+  description: Meta click identifier cookie.
+
+- id: META_PIXEL_006
+  platform: Meta Pixel
+  type: html
+  match: regex
+  pattern: "facebook\\.com/tr\\?id="
+  weight: 70
+  description: Meta Pixel noscript fallback image tag in page source.

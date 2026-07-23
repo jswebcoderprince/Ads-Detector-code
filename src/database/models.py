@@ -91,6 +91,7 @@ class Detection:
     website_id: int
     platform: str
     evidence: str
+    confidence: Optional[int]
     detected_at: Optional[str]
 
     @classmethod

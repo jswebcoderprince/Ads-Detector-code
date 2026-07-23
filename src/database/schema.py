@@ -3,7 +3,14 @@
 Table structures follow docs/DATABASE_DESIGN.md exactly (Section 7, "Table
 Structures"). Foreign keys and indexes follow Sections 8-10 of that document.
 
-Two additions beyond the literal column lists in DATABASE_DESIGN.md:
+Three additions beyond the literal column lists in DATABASE_DESIGN.md:
+  - ``detections.confidence``. DATABASE_DESIGN.md Section 7 omits this column,
+    but docs/DETECTION_ENGINE.md Section 18 lists it, and FR-012
+    (filtering by confidence) and FR-008 (confidence scoring) both require a
+    per-detection score. The two documents conflict; DETECTION_ENGINE.md is
+    treated as authoritative here because it is the document that specifies
+    the detection record itself. See migrations.py for the upgrade path
+    applied to databases created before this column existed.
   - Indexes on foreign key columns (scan_queue.scan_id, scan_queue.website_id,
     scan_results.website_id, scan_results.scan_id, detections.website_id,
     notes.website_id, website_tags.website_id, website_tags.tag_id). SQLite
@@ -71,6 +78,7 @@ SCHEMA_STATEMENTS: list[str] = [
         website_id INTEGER NOT NULL,
         platform TEXT NOT NULL,
         evidence TEXT NOT NULL,
+        confidence INTEGER,
         detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (website_id) REFERENCES websites (id)
     );
@@ -137,9 +145,10 @@ INDEX_STATEMENTS: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_websites_domain ON websites (domain);",
     "CREATE INDEX IF NOT EXISTS idx_scan_results_confidence_score "
     "ON scan_results (confidence_score);",
-    "CREATE INDEX IF NOT EXISTS idx_scan_results_ads_detected "
-    "ON scan_results (ads_detected);",
+    "CREATE INDEX IF NOT EXISTS idx_scan_results_ads_detected " "ON scan_results (ads_detected);",
     "CREATE INDEX IF NOT EXISTS idx_detections_platform ON detections (platform);",
+    # FR-012 allows filtering results by confidence threshold.
+    "CREATE INDEX IF NOT EXISTS idx_detections_confidence ON detections (confidence);",
     "CREATE INDEX IF NOT EXISTS idx_tags_tag_name ON tags (tag_name);",
     "CREATE INDEX IF NOT EXISTS idx_scan_queue_scan_id ON scan_queue (scan_id);",
     "CREATE INDEX IF NOT EXISTS idx_scan_queue_website_id ON scan_queue (website_id);",

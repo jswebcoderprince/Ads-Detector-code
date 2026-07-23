@@ -15,6 +15,16 @@ SCANNER_USER_AGENT: "AdsDetectorBot/1.0"
 
 DETECTION_RULESET_PATH: src/detection/rules
 
+# Confidence bands, per docs/DETECTION_ENGINE.md Section 16:
+#   High   >= 90
+#   Medium >= 60
+#   Low     < 60
+# Note: docs/CONFIDENCE_SCORING.md states 75/40 instead. DETECTION_ENGINE.md
+# is authoritative here by project decision; change these two values to
+# switch, no code change needed.
+DETECTION_CONFIDENCE_HIGH_THRESHOLD: 90
+DETECTION_CONFIDENCE_MEDIUM_THRESHOLD: 60
+
 CSV_MAX_FILE_SIZE_MB: 25
 CSV_MAX_ROWS: 100000
 

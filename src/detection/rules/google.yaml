@@ -1,0 +1,103 @@
+# Google advertising and analytics detection rules.
+#
+# Signals are taken from docs/DETECTION_ENGINE.md Section 8 ("Google Ads
+# Detection"). Weights follow the evidence-reliability table in
+# docs/CONFIDENCE_SCORING.md ("Evidence Weighting"):
+#
+#   high   (80-95) exact vendor script URL / vendor request endpoint
+#   medium (45-70) cookie name signature, response header signature
+#   low    (15-40) generic or partial pattern match
+#
+# Google Analytics and Google Ads are separate platforms even though they
+# share the gtag.js loader, so the shared loader alone is a low-weight
+# signal for each; the distinguishing evidence is the conversion/measurement
+# endpoint and the platform-specific cookie.
+
+- id: GOOGLE_ADS_001
+  platform: Google Ads
+  type: network
+  pattern: googleadservices.com
+  weight: 92
+  description: Google Ads conversion tracking host.
+
+- id: GOOGLE_ADS_002
+  platform: Google Ads
+  type: network
+  pattern: googleads.g.doubleclick.net
+  weight: 90
+  description: DoubleClick ad-serving endpoint used by Google Ads.
+
+- id: GOOGLE_ADS_003
+  platform: Google Ads
+  type: javascript
+  match: regex
+  pattern: "[\"']AW-[0-9]{6,14}[\"']"
+  weight: 88
+  description: >-
+    Google Ads conversion ID. Anchored to surrounding quotes because a bare
+    AW-nnnnnn pattern also occurs inside minified bundles and asset hashes;
+    a real conversion ID is always passed as a quoted string literal.
+
+- id: GOOGLE_ADS_004
+  platform: Google Ads
+  type: javascript
+  pattern: google_conversion
+  weight: 80
+  description: Legacy Google Ads conversion tracking variable.
+
+- id: GOOGLE_ADS_005
+  platform: Google Ads
+  type: cookie
+  pattern: _gcl_au
+  weight: 55
+  description: Google Ads conversion linker cookie.
+
+- id: GOOGLE_ADS_006
+  platform: Google Ads
+  type: javascript
+  pattern: googletagmanager.com/gtag/js
+  weight: 30
+  description: >-
+    Shared gtag.js loader. Low weight on its own because Google Analytics
+    uses the same loader; corroborating evidence is required.
+
+- id: GOOGLE_ANALYTICS_001
+  platform: Google Analytics
+  type: network
+  pattern: google-analytics.com/g/collect
+  weight: 92
+  description: GA4 measurement collection endpoint.
+
+- id: GOOGLE_ANALYTICS_002
+  platform: Google Analytics
+  type: network
+  pattern: google-analytics.com/collect
+  weight: 88
+  description: Universal Analytics collection endpoint.
+
+- id: GOOGLE_ANALYTICS_003
+  platform: Google Analytics
+  type: javascript
+  match: regex
+  pattern: "[\"']G-[A-Z0-9]{8,12}[\"']"
+  weight: 85
+  description: >-
+    GA4 measurement ID. Anchored to surrounding quotes and bounded in length:
+    an unanchored G-[A-Z0-9]{8,} matches ordinary minified JavaScript and was
+    observed producing a false positive on a site running no GA4 tag.
+
+- id: GOOGLE_ANALYTICS_004
+  platform: Google Analytics
+  type: cookie
+  pattern: _ga
+  weight: 55
+  description: Google Analytics client identifier cookie.
+
+- id: GOOGLE_ANALYTICS_005
+  platform: Google Analytics
+  type: javascript
+  pattern: googletagmanager.com/gtag/js
+  weight: 30
+  description: >-
+    Shared gtag.js loader. Low weight on its own because Google Ads uses the
+    same loader; corroborating evidence is required.

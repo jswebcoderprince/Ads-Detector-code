@@ -9,7 +9,9 @@ typed ``RepositoryError`` rather than leaking raw SQLite exceptions.
 Covers the entities requested for the Database Layer:
     Website          -> WebsiteRepository
     Scan              -> ScanSessionRepository
+    Scan Queue        -> ScanQueueRepository
     Detection         -> DetectionRepository (platform + evidence fields)
+    Scan Result       -> ScanResultRepository
     Tag               -> TagRepository (includes website_tags association)
     Note              -> NoteRepository
     Export History    -> ExportRepository
@@ -31,6 +33,7 @@ from src.database.models import (
     Export,
     Note,
     ScanQueueItem,
+    ScanResult,
     ScanSession,
     Tag,
     Website,
@@ -75,9 +78,7 @@ class WebsiteRepository:
     def get_by_id(self, website_id: int) -> Optional[Website]:
         try:
             with self._db.connect() as conn:
-                row = conn.execute(
-                    "SELECT * FROM websites WHERE id = ?", (website_id,)
-                ).fetchone()
+                row = conn.execute("SELECT * FROM websites WHERE id = ?", (website_id,)).fetchone()
                 return Website.from_row(row) if row else None
         except sqlite3.Error as exc:
             _handle("read website", "websites", exc)
@@ -85,9 +86,7 @@ class WebsiteRepository:
     def get_by_domain(self, domain: str) -> Optional[Website]:
         try:
             with self._db.connect() as conn:
-                row = conn.execute(
-                    "SELECT * FROM websites WHERE domain = ?", (domain,)
-                ).fetchone()
+                row = conn.execute("SELECT * FROM websites WHERE domain = ?", (domain,)).fetchone()
                 return Website.from_row(row) if row else None
         except sqlite3.Error as exc:
             _handle("read website", "websites", exc)
@@ -106,9 +105,7 @@ class WebsiteRepository:
     def update(self, website_id: int, url: Optional[str]) -> Optional[Website]:
         try:
             with self._db.connect() as conn:
-                conn.execute(
-                    "UPDATE websites SET url = ? WHERE id = ?", (url, website_id)
-                )
+                conn.execute("UPDATE websites SET url = ? WHERE id = ?", (url, website_id))
                 conn.commit()
                 return self.get_by_id(website_id)
         except sqlite3.Error as exc:
@@ -295,22 +292,49 @@ class DetectionRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    def create(self, website_id: int, platform: str, evidence: str) -> Detection:
+    def create(
+        self,
+        website_id: int,
+        platform: str,
+        evidence: str,
+        confidence: Optional[int] = None,
+    ) -> Detection:
         if not evidence or not evidence.strip():
+            raise RepositoryError("Detection evidence is required and cannot be empty.")
+        if confidence is not None and not 1 <= confidence <= 100:
+            # docs/CONFIDENCE_SCORING.md: "Every detected technology must be
+            # assigned a confidence score between 1 and 100." A stored 0 would
+            # mean "no detection", which must not exist as a row at all.
             raise RepositoryError(
-                "Detection evidence is required and cannot be empty."
+                f"Detection confidence must be between 1 and 100, got: {confidence}"
             )
         try:
             with self._db.connect() as conn:
                 cursor = conn.execute(
-                    "INSERT INTO detections (website_id, platform, evidence) "
-                    "VALUES (?, ?, ?)",
-                    (website_id, platform, evidence),
+                    "INSERT INTO detections (website_id, platform, evidence, confidence) "
+                    "VALUES (?, ?, ?, ?)",
+                    (website_id, platform, evidence, confidence),
                 )
                 conn.commit()
                 return self.get_by_id(cursor.lastrowid)  # type: ignore[arg-type]
         except sqlite3.Error as exc:
             _handle("create detection", "detections", exc)
+
+    def delete_by_website(self, website_id: int) -> int:
+        """Remove all detections for a website; returns the number deleted.
+
+        Called before persisting a fresh scan so that a re-scan replaces
+        rather than accumulates results, per docs/CONFIDENCE_SCORING.md
+        ("Confidence scores must be recalculated on every scan; scores are
+        not carried over from previous scans even for the same domain").
+        """
+        try:
+            with self._db.connect() as conn:
+                cursor = conn.execute("DELETE FROM detections WHERE website_id = ?", (website_id,))
+                conn.commit()
+                return cursor.rowcount
+        except sqlite3.Error as exc:
+            _handle("delete detections by website", "detections", exc)
 
     def get_by_id(self, detection_id: int) -> Optional[Detection]:
         try:
@@ -342,6 +366,109 @@ class DetectionRepository:
             _handle("delete detection", "detections", exc)
 
 
+class ScanResultRepository:
+    """CRUD operations for the ``scan_results`` table.
+
+    One row per (website, scan) pair, holding the rolled-up outcome of a
+    scan: whether any advertising technology was found and the highest
+    confidence achieved across that website's detections.
+
+    ``prospect_score`` is deliberately left unset in this phase.
+    docs/KNOWN_LIMITATIONS.md Section 13 ("No Built-in Lead Qualification")
+    states the initial version does not determine business value or buying
+    intent, so nothing here is qualified to populate it.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        website_id: int,
+        scan_id: int,
+        ads_detected: bool,
+        confidence_score: Optional[int] = None,
+        prospect_score: Optional[int] = None,
+    ) -> ScanResult:
+        try:
+            with self._db.connect() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO scan_results "
+                    "(website_id, scan_id, ads_detected, confidence_score, prospect_score) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        website_id,
+                        scan_id,
+                        int(ads_detected),
+                        confidence_score,
+                        prospect_score,
+                    ),
+                )
+                conn.commit()
+                return self.get_by_id(cursor.lastrowid)  # type: ignore[arg-type]
+        except sqlite3.Error as exc:
+            _handle("create scan result", "scan_results", exc)
+
+    def get_by_id(self, result_id: int) -> Optional[ScanResult]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM scan_results WHERE id = ?", (result_id,)
+                ).fetchone()
+                return ScanResult.from_row(row) if row else None
+        except sqlite3.Error as exc:
+            _handle("read scan result", "scan_results", exc)
+
+    def get_for_website_in_scan(self, website_id: int, scan_id: int) -> Optional[ScanResult]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM scan_results WHERE website_id = ? AND scan_id = ?",
+                    (website_id, scan_id),
+                ).fetchone()
+                return ScanResult.from_row(row) if row else None
+        except sqlite3.Error as exc:
+            _handle("read scan result", "scan_results", exc)
+
+    def list_by_scan(self, scan_id: int, limit: int = 100, offset: int = 0) -> list[ScanResult]:
+        """Paginated results for one scan.
+
+        Pagination is mandatory rather than optional here: DATABASE_DESIGN.md
+        Section 14 requires the system to stay responsive across 100,000+
+        websites, so no caller is given an unbounded fetch.
+        """
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM scan_results WHERE scan_id = ? "
+                    "ORDER BY confidence_score DESC, id LIMIT ? OFFSET ?",
+                    (scan_id, limit, offset),
+                ).fetchall()
+                return [ScanResult.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list scan results", "scan_results", exc)
+
+    def list_by_website(self, website_id: int) -> list[ScanResult]:
+        """All results for one website across every scan, oldest first."""
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM scan_results WHERE website_id = ? ORDER BY id",
+                    (website_id,),
+                ).fetchall()
+                return [ScanResult.from_row(row) for row in rows]
+        except sqlite3.Error as exc:
+            _handle("list scan results by website", "scan_results", exc)
+
+    def delete(self, result_id: int) -> None:
+        try:
+            with self._db.connect() as conn:
+                conn.execute("DELETE FROM scan_results WHERE id = ?", (result_id,))
+                conn.commit()
+        except sqlite3.Error as exc:
+            _handle("delete scan result", "scan_results", exc)
+
+
 class TagRepository:
     """CRUD operations for ``tags`` and the ``website_tags`` association table."""
 
@@ -351,9 +478,7 @@ class TagRepository:
     def create(self, tag_name: str) -> Tag:
         try:
             with self._db.connect() as conn:
-                cursor = conn.execute(
-                    "INSERT INTO tags (tag_name) VALUES (?)", (tag_name,)
-                )
+                cursor = conn.execute("INSERT INTO tags (tag_name) VALUES (?)", (tag_name,))
                 conn.commit()
                 return self.get_by_id(cursor.lastrowid)  # type: ignore[arg-type]
         except sqlite3.IntegrityError as exc:
@@ -390,8 +515,7 @@ class TagRepository:
         try:
             with self._db.connect() as conn:
                 conn.execute(
-                    "INSERT OR IGNORE INTO website_tags (website_id, tag_id) "
-                    "VALUES (?, ?)",
+                    "INSERT OR IGNORE INTO website_tags (website_id, tag_id) " "VALUES (?, ?)",
                     (website_id, tag_id),
                 )
                 conn.commit()
@@ -507,9 +631,7 @@ class ExportRepository:
     def get_by_id(self, export_id: int) -> Optional[Export]:
         try:
             with self._db.connect() as conn:
-                row = conn.execute(
-                    "SELECT * FROM exports WHERE id = ?", (export_id,)
-                ).fetchone()
+                row = conn.execute("SELECT * FROM exports WHERE id = ?", (export_id,)).fetchone()
                 return Export.from_row(row) if row else None
         except sqlite3.Error as exc:
             _handle("read export record", "exports", exc)
