@@ -214,6 +214,25 @@ def start_scan_fragment(request: Request, scan_id: int) -> HTMLResponse:
     return _render(request, "components/_progress.html", scan_id=scan_id, **ctx)
 
 
+@router.post("/fragments/scans/{scan_id}/stop", response_class=HTMLResponse)
+def stop_scan_fragment(request: Request, scan_id: int) -> HTMLResponse:
+    """Stop a running scan, then return the progress fragment.
+
+    Uses the same ``scan_launcher`` on ``app.state`` that the JSON endpoint
+    ``POST /api/scans/{id}/stop`` uses. Only acts while the scan is running,
+    so a repeated/duplicate stop (or a stop on a non-running scan) is a safe
+    no-op that just re-renders the current state. The returned fragment shows
+    the cancelled state and, because it is no longer running, stops polling.
+    """
+    ctx = _progress_context(request, scan_id)
+    if ctx is None:
+        return HTMLResponse("", status_code=404)
+    if ctx["running"]:
+        request.app.state.scan_launcher.stop(scan_id)
+        ctx = _progress_context(request, scan_id)  # refresh: now cancelled
+    return _render(request, "components/_progress.html", scan_id=scan_id, **ctx)
+
+
 # --- Results table ----------------------------------------------------------
 
 

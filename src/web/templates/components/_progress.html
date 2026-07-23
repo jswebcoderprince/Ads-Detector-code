@@ -31,7 +31,14 @@
         <div class="card"><div class="value">{{ blocked }}</div><div class="label">Blocked</div></div>
         <div class="card"><div class="value">{{ remaining }}</div><div class="label">Remaining</div></div>
       </div>
-      {% if finished %}
+      {% if running %}
+        <p style="margin-top:14px;">
+          <button class="btn"
+                  hx-post="/fragments/scans/{{ scan_id }}/stop"
+                  hx-target="#scan-progress"
+                  hx-swap="outerHTML">Stop scan</button>
+        </p>
+      {% elif finished %}
         <p style="margin-top:14px;">
           <a class="btn primary" href="/results?scan_id={{ scan_id }}">View results</a>
         </p>

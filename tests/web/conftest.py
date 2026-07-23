@@ -17,6 +17,7 @@ class FakeLauncher:
     def __init__(self, db) -> None:
         self._db = db
         self.started: list[int] = []
+        self.stopped: list[int] = []
 
     def start(self, scan_id: int) -> bool:
         from src.database.repository import ScanSessionRepository
@@ -26,6 +27,10 @@ class FakeLauncher:
         return True
 
     def stop(self, scan_id: int) -> bool:
+        from src.database.repository import ScanSessionRepository
+
+        self.stopped.append(scan_id)
+        ScanSessionRepository(self._db).update_status(scan_id, status="cancelled")
         return True
 
     def is_running(self, scan_id: int) -> bool:

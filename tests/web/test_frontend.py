@@ -420,3 +420,66 @@ def test_results_page_prefills_filter_state(client, db) -> None:
     assert 'value="High"' in html and "checked" in html
     assert '<option value="domain" selected' in html
     assert "roof.com" in html
+
+
+# --- Stop Scan button (final polish) ----------------------------------------
+
+
+def test_running_scan_shows_stop_button(client, db, launcher) -> None:
+    scan = make_scan(db, "StopMe")
+    _queue(db, scan, 3)
+    # Start it so it is running.
+    frag = client.post(f"/fragments/scans/{scan}/start").text
+    assert "Running" in frag
+    assert "Stop scan" in frag  # Stop shown while running
+    assert "Start scan" not in frag  # no duplicate Start
+
+
+def test_pending_scan_has_no_stop_button(client, db) -> None:
+    scan = make_scan(db, "Pend")
+    _queue(db, scan, 2)
+    html = client.get(f"/scans/{scan}/progress").text
+    assert "Start scan" in html
+    assert "Stop scan" not in html
+
+
+def test_stop_action_calls_cancellation_and_shows_cancelled(client, db, launcher) -> None:
+    scan = make_scan(db, "CancelMe")
+    _queue(db, scan, 3)
+    client.post(f"/fragments/scans/{scan}/start")
+
+    frag = client.post(f"/fragments/scans/{scan}/stop").text
+    assert launcher.stopped == [scan]  # existing cancellation mechanism used
+    assert "Cancelled" in frag
+    assert ScanSessionRepository(db).get_by_id(scan).status == "cancelled"
+
+
+def test_cancelled_scan_does_not_poll(client, db, launcher) -> None:
+    scan = make_scan(db, "NoPoll")
+    _queue(db, scan, 2)
+    client.post(f"/fragments/scans/{scan}/start")
+    client.post(f"/fragments/scans/{scan}/stop")
+
+    frag = client.get(f"/fragments/scans/{scan}/progress").text
+    assert "every 2s" not in frag  # polling stopped
+    assert "Cancelled" in frag
+
+
+def test_stop_prevents_duplicate_actions(client, db, launcher) -> None:
+    """After stopping, neither Start nor Stop is offered, and a repeated stop
+    is a safe no-op (no second cancellation call)."""
+    scan = make_scan(db, "Dup")
+    _queue(db, scan, 2)
+    client.post(f"/fragments/scans/{scan}/start")
+    client.post(f"/fragments/scans/{scan}/stop")
+
+    frag = client.get(f"/fragments/scans/{scan}/progress").text
+    assert "Start scan" not in frag and "Stop scan" not in frag
+
+    # A duplicate stop on an already-cancelled scan does not call stop again.
+    client.post(f"/fragments/scans/{scan}/stop")
+    assert launcher.stopped == [scan]  # still only one cancellation
+
+
+def test_stop_unknown_scan_404(client) -> None:
+    assert client.post("/fragments/scans/9999/stop").status_code == 404
