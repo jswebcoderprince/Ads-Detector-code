@@ -245,6 +245,7 @@ def _build_filter(
     starred: Optional[str],
     confidence: list[str],
     platforms: list[str],
+    tag_ids: list[int],
     min_score: Optional[int],
     max_score: Optional[int],
 ) -> ResultFilter:
@@ -255,6 +256,7 @@ def _build_filter(
         starred=True if starred == "on" else None,
         confidence_levels=[c for c in confidence if c],
         platforms=[p for p in platforms if p],
+        tag_ids=[t for t in tag_ids if t],
         min_prospect_score=min_score,
         max_prospect_score=max_score,
         sort=sort or None,
@@ -290,6 +292,8 @@ def _results_querystring(f: ResultFilter) -> str:
         params.append(("confidence", level))
     for platform in f.platforms:
         params.append(("platforms", platform))
+    for tag_id in f.tag_ids:
+        params.append(("tag_ids", str(tag_id)))
     if f.min_prospect_score is not None:
         params.append(("min_score", str(f.min_prospect_score)))
     if f.max_prospect_score is not None:
@@ -308,6 +312,7 @@ def results_page(
     starred: Optional[str] = Query(None),
     confidence: list[str] = Query(default_factory=list),
     platforms: list[str] = Query(default_factory=list),
+    tag_ids: list[int] = Query(default_factory=list),
     min_score: Optional[int] = Query(None, ge=0, le=100),
     max_score: Optional[int] = Query(None, ge=0, le=100),
 ) -> HTMLResponse:
@@ -324,6 +329,7 @@ def results_page(
         starred,
         confidence,
         platforms,
+        tag_ids,
         min_score,
         max_score,
     )
@@ -335,6 +341,7 @@ def results_page(
         scan=scan,
         scan_id=scan_id,
         platform_choices=PLATFORM_CHOICES,
+        tag_choices=TagRepository(db).list_all(),
         **ctx,
     )
 
@@ -350,6 +357,7 @@ def results_fragment(
     starred: Optional[str] = Query(None),
     confidence: list[str] = Query(default_factory=list),
     platforms: list[str] = Query(default_factory=list),
+    tag_ids: list[int] = Query(default_factory=list),
     min_score: Optional[int] = Query(None, ge=0, le=100),
     max_score: Optional[int] = Query(None, ge=0, le=100),
 ) -> HTMLResponse:
@@ -362,6 +370,7 @@ def results_fragment(
         starred,
         confidence,
         platforms,
+        tag_ids,
         min_score,
         max_score,
     )

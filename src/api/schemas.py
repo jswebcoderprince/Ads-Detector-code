@@ -38,6 +38,7 @@ class FilterRequest(BaseModel):
     min_prospect_score: Optional[int] = Field(default=None, ge=0, le=100)
     max_prospect_score: Optional[int] = Field(default=None, ge=0, le=100)
     platforms: list[str] = Field(default_factory=list)
+    tag_ids: list[int] = Field(default_factory=list)
     starred: Optional[bool] = None
     sort: Optional[str] = None
     page: int = Field(default=1, ge=1)

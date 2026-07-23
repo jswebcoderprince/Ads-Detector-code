@@ -348,3 +348,23 @@ def test_endpoints_require_no_authentication(client, db) -> None:
     ]:
         resp = getattr(client, method)(path)
         assert resp.status_code == 200  # no 401/403
+
+
+# --- Tag filtering (FR-012) -------------------------------------------------
+
+
+def test_filter_by_tag_via_api(client, db) -> None:
+    from src.database.repository import TagRepository
+
+    scan = ScanSessionRepository(db).create(scan_name="TagF", total_domains=0)
+    tagged = WebsiteRepository(db).create(domain="tagged.com")
+    plain = WebsiteRepository(db).create(domain="plain.com")
+    for wid in (tagged.id, plain.id):
+        ScanResultRepository(db).create(website_id=wid, scan_id=scan.id, ads_detected=True)
+    tag = TagRepository(db).create("Hot Lead")
+    TagRepository(db).assign_to_website(tagged.id, tag.id)
+
+    resp = client.post("/api/results/filter", json={"scan_id": scan.id, "tag_ids": [tag.id]})
+    data = assert_success(resp.json())
+    assert {r["domain"] for r in data["results"]} == {"tagged.com"}
+    assert data["matching_results"] == 1

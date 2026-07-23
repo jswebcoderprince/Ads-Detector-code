@@ -52,6 +52,7 @@ def filter_results(body: FilterRequest, db: Database = Depends(get_db)) -> dict:
         min_prospect_score=body.min_prospect_score,
         max_prospect_score=body.max_prospect_score,
         platforms=body.platforms,
+        tag_ids=body.tag_ids,
         starred=body.starred,
         sort=body.sort,
         page=body.page,

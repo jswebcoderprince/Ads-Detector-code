@@ -53,6 +53,7 @@ class ResultFilter:
     min_prospect_score: Optional[int] = None
     max_prospect_score: Optional[int] = None
     platforms: list[str] = field(default_factory=list)  # AND: must have ALL
+    tag_ids: list[int] = field(default_factory=list)  # AND: must have ALL
     starred: Optional[bool] = None
     sort: Optional[str] = None
     page: int = 1
@@ -154,6 +155,23 @@ class ResultQueryService:
             params.append(f.scan_id)
             params.extend(f.platforms)
             params.append(len(set(f.platforms)))
+
+        if f.tag_ids:
+            # AND semantics, mirroring the platform filter: the website must
+            # carry EVERY selected tag. Tags live on the website (not per
+            # scan), so this subquery is not scan-scoped; the outer query's
+            # sr.scan_id still confines results to the current scan.
+            placeholders = ", ".join("?" for _ in f.tag_ids)
+            clauses.append(
+                "sr.website_id IN ("
+                "  SELECT wt.website_id FROM website_tags wt"
+                f"  WHERE wt.tag_id IN ({placeholders})"
+                "  GROUP BY wt.website_id"
+                "  HAVING COUNT(DISTINCT wt.tag_id) = ?"
+                ")"
+            )
+            params.extend(f.tag_ids)
+            params.append(len(set(f.tag_ids)))
 
         return " AND ".join(clauses), params
 

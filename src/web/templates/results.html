@@ -37,6 +37,18 @@
         </select>
       </label>
 
+      {% if tag_choices %}
+        <fieldset style="border:none;padding:0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <span style="font-size:.8rem;color:var(--muted);">Tags</span>
+          {% for tag in tag_choices %}
+            <label style="flex-direction:row;align-items:center;gap:4px;">
+              <input type="checkbox" name="tag_ids" value="{{ tag.id }}"
+                     {{ 'checked' if tag.id in filter.tag_ids }}> {{ tag.tag_name }}
+            </label>
+          {% endfor %}
+        </fieldset>
+      {% endif %}
+
       <label style="flex-direction:row;align-items:center;gap:6px;">
         <input type="checkbox" name="ads_detected" {{ 'checked' if filter.ads_detected }}> Ads only
       </label>

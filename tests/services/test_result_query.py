@@ -10,6 +10,7 @@ from src.database.repository import (
     ScanResultRepository,
     ScanSessionRepository,
     StarRepository,
+    TagRepository,
     WebsiteRepository,
 )
 from src.services.result_query import PagedResults, ResultFilter, ResultQueryService
@@ -272,3 +273,125 @@ def test_scan_scoping_isolates_results(db: Database, populated) -> None:
     result = ResultQueryService(db).query(ResultFilter(scan_id=populated))
     assert "elsewhere.com" not in {r.domain for r in result.rows}
     assert result.total == 4
+
+
+# --- FR-012 tag filtering ---------------------------------------------------
+
+
+def _tag(db, name):
+    return TagRepository(db).create(name).id
+
+
+def _assign(db, website_id, tag_id):
+    TagRepository(db).assign_to_website(website_id, tag_id)
+
+
+def test_filter_by_single_tag(db, scan_id) -> None:
+    a = seed_website(db, scan_id, "a.com")
+    b = seed_website(db, scan_id, "b.com")
+    seed_website(db, scan_id, "c.com")  # untagged
+    hot = _tag(db, "Hot Lead")
+    _assign(db, a, hot)
+    _assign(db, b, hot)
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, tag_ids=[hot]))
+    assert {r.domain for r in res.rows} == {"a.com", "b.com"}
+
+
+def test_filter_by_multiple_tags_requires_all(db, scan_id) -> None:
+    """AND semantics, mirroring platform filtering: must carry every tag."""
+    both = seed_website(db, scan_id, "both.com")
+    one = seed_website(db, scan_id, "one.com")
+    hot = _tag(db, "Hot Lead")
+    follow = _tag(db, "Follow Up")
+    _assign(db, both, hot)
+    _assign(db, both, follow)
+    _assign(db, one, hot)  # only one of the two tags
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, tag_ids=[hot, follow]))
+    assert {r.domain for r in res.rows} == {"both.com"}
+
+
+def test_tag_filter_combined_with_platform(db, scan_id) -> None:
+    tagged_ads = seed_website(db, scan_id, "match.com", platforms=("Google Ads",))
+    tagged_noads = seed_website(db, scan_id, "notech.com", platforms=())
+    hot = _tag(db, "Hot Lead")
+    _assign(db, tagged_ads, hot)
+    _assign(db, tagged_noads, hot)
+
+    res = ResultQueryService(db).query(
+        ResultFilter(scan_id=scan_id, tag_ids=[hot], platforms=["Google Ads"])
+    )
+    assert {r.domain for r in res.rows} == {"match.com"}
+
+
+def test_tag_filter_combined_with_confidence(db, scan_id) -> None:
+    high = seed_website(db, scan_id, "high.com", level="High")
+    low = seed_website(db, scan_id, "low.com", level="Low")
+    hot = _tag(db, "Hot Lead")
+    _assign(db, high, hot)
+    _assign(db, low, hot)
+
+    res = ResultQueryService(db).query(
+        ResultFilter(scan_id=scan_id, tag_ids=[hot], confidence_levels=["High"])
+    )
+    assert {r.domain for r in res.rows} == {"high.com"}
+
+
+def test_tag_filter_combined_with_star(db, scan_id) -> None:
+    starred = seed_website(db, scan_id, "star.com", starred=True)
+    plain = seed_website(db, scan_id, "plain.com")
+    hot = _tag(db, "Hot Lead")
+    _assign(db, starred, hot)
+    _assign(db, plain, hot)
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, tag_ids=[hot], starred=True))
+    assert {r.domain for r in res.rows} == {"star.com"}
+
+
+def test_tag_filter_combined_with_prospect_score(db, scan_id) -> None:
+    hoted = seed_website(db, scan_id, "hi.com", prospect=90)
+    coldd = seed_website(db, scan_id, "lo.com", prospect=20)
+    hot = _tag(db, "Hot Lead")
+    _assign(db, hoted, hot)
+    _assign(db, coldd, hot)
+
+    res = ResultQueryService(db).query(
+        ResultFilter(scan_id=scan_id, tag_ids=[hot], min_prospect_score=80)
+    )
+    assert {r.domain for r in res.rows} == {"hi.com"}
+
+
+def test_tag_filter_empty_result(db, scan_id) -> None:
+    seed_website(db, scan_id, "a.com")
+    unused = _tag(db, "Never Assigned")
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, tag_ids=[unused]))
+    assert res.total == 0
+    assert res.rows == []
+
+
+def test_tag_filter_count_matches_query_total(db, scan_id) -> None:
+    a = seed_website(db, scan_id, "a.com")
+    b = seed_website(db, scan_id, "b.com")
+    seed_website(db, scan_id, "c.com")
+    hot = _tag(db, "Hot Lead")
+    _assign(db, a, hot)
+    _assign(db, b, hot)
+
+    svc = ResultQueryService(db)
+    f = ResultFilter(scan_id=scan_id, tag_ids=[hot])
+    assert svc.count(f) == svc.query(f).total == 2
+
+
+def test_tag_filter_is_scan_scoped(db, scan_id) -> None:
+    """A tagged website in another scan is not returned for this scan."""
+    a = seed_website(db, scan_id, "a.com")
+    other = ScanSessionRepository(db).create(scan_name="Other", total_domains=0).id
+    b = seed_website(db, other, "elsewhere.com")
+    hot = _tag(db, "Hot Lead")
+    _assign(db, a, hot)
+    _assign(db, b, hot)
+
+    res = ResultQueryService(db).query(ResultFilter(scan_id=scan_id, tag_ids=[hot]))
+    assert {r.domain for r in res.rows} == {"a.com"}

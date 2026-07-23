@@ -483,3 +483,64 @@ def test_stop_prevents_duplicate_actions(client, db, launcher) -> None:
 
 def test_stop_unknown_scan_404(client) -> None:
     assert client.post("/fragments/scans/9999/stop").status_code == 404
+
+
+# --- FR-012 tag filter control (final polish) -------------------------------
+
+
+def _tag_and_assign(db, website_id, name):
+    from src.database.repository import TagRepository
+
+    tag = TagRepository(db).create(name)
+    TagRepository(db).assign_to_website(website_id, tag.id)
+    return tag.id
+
+
+def test_results_page_shows_tag_filter_control(client, db) -> None:
+    scan = make_scan(db, "TagUI")
+    wid = seed_result(db, scan, "shop.com", confidence_level="High")
+    tid = _tag_and_assign(db, wid, "Hot Lead")
+
+    html = client.get(f"/results?scan_id={scan}").text
+    assert 'name="tag_ids"' in html
+    assert "Hot Lead" in html
+    assert f'value="{tid}"' in html
+
+
+def test_no_tag_control_when_no_tags(client, db) -> None:
+    scan = make_scan(db, "NoTags")
+    seed_result(db, scan, "shop.com")
+    html = client.get(f"/results?scan_id={scan}").text
+    assert 'name="tag_ids"' not in html  # control hidden when there are no tags
+
+
+def test_tag_filter_fragment_filters_and_persists(client, db) -> None:
+    scan = make_scan(db, "TagFrag")
+    a = seed_result(db, scan, "tagged.com", confidence_level="High")
+    seed_result(db, scan, "untagged.com", confidence_level="High")
+    tid = _tag_and_assign(db, a, "Hot Lead")
+
+    resp = client.get(f"/fragments/results?scan_id={scan}&tag_ids={tid}")
+    assert "tagged.com" in resp.text and "untagged.com" not in resp.text
+    # Selected tag is reflected in the pushed URL so it survives paging/refresh.
+    assert f"tag_ids={tid}" in resp.headers.get("HX-Push-Url", "")
+
+
+def test_selected_tag_checkbox_checked_on_full_page(client, db) -> None:
+    scan = make_scan(db, "TagChecked")
+    wid = seed_result(db, scan, "shop.com")
+    tid = _tag_and_assign(db, wid, "Hot Lead")
+
+    html = client.get(f"/results?scan_id={scan}&tag_ids={tid}").text
+    assert "checked" in html  # the selected tag checkbox is pre-checked
+
+
+def test_tag_name_with_markup_is_escaped_in_filter(client, db) -> None:
+    """XSS safety unchanged: a tag name with markup renders escaped."""
+    scan = make_scan(db, "TagXSS")
+    wid = seed_result(db, scan, "shop.com")
+    _tag_and_assign(db, wid, "<script>alert(1)</script>")
+
+    html = client.get(f"/results?scan_id={scan}").text
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" in html
