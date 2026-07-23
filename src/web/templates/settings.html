@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Settings — Ads Detector{% endblock %}
+{% block content %}
+  <h1>Settings</h1>
+  <p class="muted">Operational tuning for scanning and detection. Values set here override
+     the application defaults, but an environment variable or <code>.env</code> entry always wins
+     and is shown read-only. Paths, resource limits, and identity are controlled by the
+     deployment configuration and are not editable here.</p>
+
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+  {% if message %}<div class="flash ok">{{ message }}</div>{% endif %}
+
+  <div class="panel">
+    <form action="/settings" method="post">
+      <table>
+        <thead><tr><th>Setting</th><th>Value</th><th>Default</th><th>Source</th></tr></thead>
+        <tbody>
+          {% for s in settings %}
+            <tr>
+              <td>{{ s.label }}</td>
+              <td>
+                {% if s.editable %}
+                  <input type="number" name="{{ s.key }}" value="{{ s.value }}"
+                         min="{{ s.minimum }}" {% if s.maximum is not none %}max="{{ s.maximum }}"{% endif %}
+                         style="width:110px;">
+                {% else %}
+                  {{ s.value }}
+                {% endif %}
+              </td>
+              <td class="muted">{{ s.default }}</td>
+              <td>
+                {% if s.source == 'environment' %}
+                  <span class="badge low" title="Controlled by environment / .env">Environment</span>
+                {% elif s.source == 'database' %}
+                  <span class="badge medium">Saved</span>
+                {% else %}
+                  <span class="muted">Default</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <button class="btn primary" type="submit" style="margin-top:14px;">Save settings</button>
+    </form>
+  </div>
+{% endblock %}

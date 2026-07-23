@@ -467,3 +467,48 @@ def test_history_unknown_website_404(client) -> None:
     resp = client.get("/api/websites/9999/history")
     assert resp.status_code == 404
     assert_error(resp.json())
+
+
+# --- Settings (FR-017) ------------------------------------------------------
+
+
+def test_settings_list_endpoint(client) -> None:
+    data = assert_success(client.get("/api/settings").json())
+    keys = {s["key"] for s in data}
+    assert "SCANNER_TIMEOUT_SECONDS" in keys
+    assert "DETECTION_CONFIDENCE_HIGH_THRESHOLD" in keys
+    # Structural/security keys are NOT exposed as configurable.
+    assert "DATABASE_PATH" not in keys and "EXPORT_MAX_ROWS" not in keys
+
+
+def test_settings_update_persists_and_reflects(client, db) -> None:
+    resp = client.put("/api/settings", json={"key": "SCANNER_TIMEOUT_SECONDS", "value": 45})
+    data = assert_success(resp.json())
+    timeout = next(s for s in data if s["key"] == "SCANNER_TIMEOUT_SECONDS")
+    assert timeout["value"] == 45
+    assert timeout["source"] == "database"
+
+    from src.database.repository import SettingRepository
+
+    assert SettingRepository(db).get("SCANNER_TIMEOUT_SECONDS") == "45"
+
+
+def test_settings_update_invalid_value_rejected(client) -> None:
+    resp = client.put("/api/settings", json={"key": "SCANNER_TIMEOUT_SECONDS", "value": -5})
+    assert resp.status_code == 400
+    assert_error(resp.json())
+
+
+def test_settings_update_non_overridable_key_rejected(client) -> None:
+    resp = client.put("/api/settings", json={"key": "DATABASE_PATH", "value": 1})
+    assert resp.status_code == 400
+    assert_error(resp.json())
+
+
+def test_settings_threshold_ordering_enforced_via_api(client) -> None:
+    # Medium above High must be rejected (default high=80).
+    resp = client.put(
+        "/api/settings", json={"key": "DETECTION_CONFIDENCE_MEDIUM_THRESHOLD", "value": 85}
+    )
+    assert resp.status_code == 400
+    assert_error(resp.json())

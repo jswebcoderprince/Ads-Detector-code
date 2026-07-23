@@ -39,6 +39,7 @@ from src.database.models import (
     ScanQueueItem,
     ScanResult,
     ScanSession,
+    Setting,
     Tag,
     Website,
 )
@@ -1017,3 +1018,60 @@ class ExportRepository:
                 return [Export.from_row(row) for row in rows]
         except sqlite3.Error as exc:
             _handle("list export records", "exports", exc)
+
+
+class SettingRepository:
+    """Key/value store over the ``settings`` table (FR-017).
+
+    Wires the previously-unused ``settings`` table. Values are stored as text
+    (``setting_value``); the settings service is responsible for typing and
+    validation. ``set`` is an upsert keyed on the unique ``setting_name``.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def get(self, name: str) -> Optional[str]:
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT setting_value FROM settings WHERE setting_name = ?", (name,)
+                ).fetchone()
+                return row["setting_value"] if row else None
+        except sqlite3.Error as exc:
+            _handle("read setting", "settings", exc)
+
+    def set(self, name: str, value: str) -> Setting:
+        """Insert or update a setting, refreshing ``updated_at``."""
+        try:
+            with self._db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO settings (setting_name, setting_value) VALUES (?, ?) "
+                    "ON CONFLICT(setting_name) DO UPDATE SET "
+                    "setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP",
+                    (name, value),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM settings WHERE setting_name = ?", (name,)
+                ).fetchone()
+                return Setting.from_row(row)
+        except sqlite3.Error as exc:
+            _handle("write setting", "settings", exc)
+
+    def all(self) -> dict[str, str]:
+        """All stored settings as a name->value dict."""
+        try:
+            with self._db.connect() as conn:
+                rows = conn.execute("SELECT setting_name, setting_value FROM settings").fetchall()
+                return {row["setting_name"]: row["setting_value"] for row in rows}
+        except sqlite3.Error as exc:
+            _handle("list settings", "settings", exc)
+
+    def delete(self, name: str) -> None:
+        try:
+            with self._db.connect() as conn:
+                conn.execute("DELETE FROM settings WHERE setting_name = ?", (name,))
+                conn.commit()
+        except sqlite3.Error as exc:
+            _handle("delete setting", "settings", exc)

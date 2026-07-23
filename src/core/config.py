@@ -54,6 +54,12 @@ class Config:
 
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    # Keys that were set by an environment variable or the .env file (the two
+    # highest-precedence layers). The database-settings overlay (FR-017) must
+    # never override these -- env/.env always win. Populated by load_config;
+    # empty by default so directly-constructed Config objects behave as before.
+    env_sourced_keys: frozenset[str] = field(default_factory=frozenset)
+
     def redacted(self) -> dict[str, Any]:
         """Return a dict of non-secret values, safe to display for debugging."""
         return {
@@ -153,8 +159,16 @@ def load_config(
     """
     merged: dict[str, Any] = {}
     merged.update(_load_default_yaml(Path(default_path)))
-    merged.update(_load_dotenv(Path(env_path)))
-    merged.update(_load_environment_variables(_REQUIRED_KEYS))
+    dotenv_layer = _load_dotenv(Path(env_path))
+    env_layer = _load_environment_variables(_REQUIRED_KEYS)
+    merged.update(dotenv_layer)
+    merged.update(env_layer)
+
+    # Record which keys came from the two authoritative layers (.env + real
+    # environment). This does not change how values are merged -- precedence is
+    # unchanged -- it only lets the settings overlay know what it must not
+    # override. env/.env always win over database settings.
+    env_sourced = frozenset(dotenv_layer) | frozenset(env_layer)
 
     missing = [key for key in _REQUIRED_KEYS if key not in merged or merged[key] in (None, "")]
     if missing:
@@ -202,4 +216,5 @@ def load_config(
         export_max_rows=merged["EXPORT_MAX_ROWS"],
         export_output_dir=str(merged["EXPORT_OUTPUT_DIR"]),
         raw=merged,
+        env_sourced_keys=env_sourced,
     )

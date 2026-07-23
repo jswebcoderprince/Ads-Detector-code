@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from src.api.jobs import ScanLauncher, ThreadScanLauncher
-from src.api.routers import dashboard, export, notes, results, scans, tags, websites
+from src.api.routers import dashboard, export, notes, results, scans, settings, tags, websites
 from src.api.schemas import error_envelope
 from src.core.config import Config, load_config
 from src.database.connection import Database
@@ -58,16 +58,21 @@ _ERROR_CODES: dict[int, str] = {
 def _default_launcher(db: Database, config: Config) -> ScanLauncher:
     """Build the real threaded launcher, deferring heavy imports until used."""
     from src.scanner.queue_runner import build_runner
+    from src.services.settings import SettingsService
 
     def runner_factory():
+        # Resolve the effective scanner/detection tuning at each scan start, so
+        # a settings change made in the UI takes effect on the next scan
+        # without a restart. env/.env still win over any stored setting.
+        params = SettingsService(db).effective_scan_params(config)
         return build_runner(
             db=db,
             ruleset_path=config.detection_ruleset_path,
             user_agent=config.scanner_user_agent,
-            timeout_seconds=config.scanner_timeout_seconds,
-            max_concurrent_scans=config.scanner_max_concurrent_scans,
-            high_threshold=config.detection_confidence_high_threshold,
-            medium_threshold=config.detection_confidence_medium_threshold,
+            timeout_seconds=params["timeout_seconds"],
+            max_concurrent_scans=params["max_concurrent_scans"],
+            high_threshold=params["high_threshold"],
+            medium_threshold=params["medium_threshold"],
             allow_http_fallback=config.scanner_allow_http_fallback,
         )
 
@@ -104,7 +109,7 @@ def create_app(
     app.state.config = config
     app.state.scan_launcher = scan_launcher
 
-    for module in (dashboard, results, websites, scans, notes, tags, export):
+    for module in (dashboard, results, websites, scans, notes, tags, export, settings):
         app.include_router(module.router)
 
     _install_error_handlers(app)

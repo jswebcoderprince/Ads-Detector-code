@@ -649,3 +649,62 @@ def test_history_scan_name_is_escaped(client, db) -> None:
     html = client.get(f"/websites/{w.id}").text
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" in html
+
+
+# --- Settings page (FR-017) -------------------------------------------------
+
+
+def test_settings_page_renders_editable_fields(client) -> None:
+    html = client.get("/settings").text
+    assert "Settings" in html
+    assert 'name="SCANNER_TIMEOUT_SECONDS"' in html
+    assert "High confidence threshold" in html
+
+
+def test_settings_save_persists(client, db) -> None:
+    resp = client.post("/settings", data={"SCANNER_TIMEOUT_SECONDS": "45"})
+    assert resp.status_code == 200
+    assert "Saved" in resp.text
+    from src.database.repository import SettingRepository
+
+    assert SettingRepository(db).get("SCANNER_TIMEOUT_SECONDS") == "45"
+
+
+def test_settings_save_invalid_shows_error(client) -> None:
+    resp = client.post("/settings", data={"SCANNER_MAX_CONCURRENT_SCANS": "-3"})
+    assert "flash error" in resp.text
+
+
+def test_settings_page_marks_env_locked_readonly(client, db, tmp_path, monkeypatch) -> None:
+    """An env-locked setting is shown but not editable."""
+    # Rebuild a client whose config has an env-sourced key.
+    from fastapi.testclient import TestClient
+    from src.core.config import load_config
+    from src.web.app import create_full_app
+    from tests.web.conftest import FakeLauncher
+
+    monkeypatch.setenv("SCANNER_TIMEOUT_SECONDS", "42")
+    cfg = load_config()  # reads real config.default.yaml + the env var
+    app = create_full_app(db=db, config=cfg, scan_launcher=FakeLauncher(db))
+    c = TestClient(app)
+    html = c.get("/settings").text
+    assert "Environment" in html  # source badge
+    # The env-locked value is shown as text, not an editable input.
+    assert 'name="SCANNER_TIMEOUT_SECONDS"' not in html
+
+
+def test_setting_value_is_neutralized(client, db) -> None:
+    """XSS/robustness: a manually-corrupted setting value never reaches the page.
+
+    Settings are integers from a fixed whitelist, so a non-numeric (or markup)
+    value is rejected by validation on write and, defensively, falls back to the
+    safe config default on read -- the corrupt string is never rendered.
+    """
+    from src.database.repository import SettingRepository
+
+    # Plant a malicious value directly (bypassing validation).
+    SettingRepository(db).set("SCANNER_TIMEOUT_SECONDS", "<script>alert(1)</script>")
+    html = client.get("/settings").text
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" not in html  # not even escaped -- it never renders
+    assert 'value="30"' in html  # fell back to the safe default

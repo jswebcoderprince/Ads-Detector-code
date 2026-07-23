@@ -39,6 +39,7 @@ from src.services.dashboard import DashboardService
 from src.services.export import ExportService
 from src.services.result_query import ResultFilter, ResultQueryService
 from src.services.scan_history import ScanHistoryService
+from src.services.settings import SettingsService, SettingValidationError
 from src.services.website_detail import assemble_website_detail
 
 router = APIRouter(tags=["web"])
@@ -434,6 +435,56 @@ def export_download(
 
 
 # --- Domain detail ----------------------------------------------------------
+
+
+# --- Settings (FR-017) ------------------------------------------------------
+
+
+@router.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request) -> HTMLResponse:
+    settings = SettingsService(_db(request)).list_settings(_config(request))
+    return _render(request, "settings.html", active="settings", settings=settings)
+
+
+@router.post("/settings", response_class=HTMLResponse)
+async def settings_save(request: Request) -> HTMLResponse:
+    """Save changed settings from the form; re-render with a result message.
+
+    Only editable (non env-locked) fields are submitted. Each is validated by
+    the settings service; the first validation error is surfaced to the user.
+    """
+    db = _db(request)
+    config = _config(request)
+    service = SettingsService(db)
+    form = await request.form()
+
+    error = None
+    saved = 0
+    for spec in service.list_settings(config):
+        if not spec["editable"]:
+            continue
+        raw = form.get(spec["key"])
+        if raw is None or raw == "":
+            continue
+        if str(raw) == str(spec["value"]):
+            continue  # unchanged
+        try:
+            service.set(config, spec["key"], raw)
+            saved += 1
+        except SettingValidationError as exc:
+            error = str(exc)
+            break
+
+    settings = service.list_settings(config)
+    message = None if error else (f"Saved {saved} setting(s)." if saved else None)
+    return _render(
+        request,
+        "settings.html",
+        active="settings",
+        settings=settings,
+        error=error,
+        message=message,
+    )
 
 
 @router.get("/websites/{website_id}", response_class=HTMLResponse)

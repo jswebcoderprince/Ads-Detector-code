@@ -99,3 +99,11 @@ class TagCreateRequest(BaseModel):
 
 class TagAssignRequest(BaseModel):
     tag_id: int
+
+
+# --- Settings ---------------------------------------------------------------
+
+
+class SettingUpdateRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=100)
+    value: int
