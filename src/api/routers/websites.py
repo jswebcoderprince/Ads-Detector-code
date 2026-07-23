@@ -8,6 +8,7 @@ from src.api.deps import get_db
 from src.api.schemas import envelope
 from src.database.connection import Database
 from src.database.repository import StarRepository, WebsiteRepository
+from src.services.scan_history import ScanHistoryService
 from src.services.website_detail import assemble_website_detail
 
 router = APIRouter(prefix="/api/websites", tags=["websites"])
@@ -31,6 +32,18 @@ def get_website(website_id: int, db: Database = Depends(get_db)) -> dict:
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Website {website_id} not found.")
     return envelope(detail.to_dict(), "Website loaded")
+
+
+@router.get("/{website_id}/history")
+def get_website_history(website_id: int, db: Database = Depends(get_db)) -> dict:
+    """A website's scan-over-scan timeline (FR-016).
+
+    Derived from existing per-scan results and detections; no new storage.
+    """
+    history = ScanHistoryService(db).timeline(website_id)
+    if history is None:
+        raise HTTPException(status_code=404, detail=f"Website {website_id} not found.")
+    return envelope(history.to_dict(), "History loaded")
 
 
 @router.post("/{website_id}/star")

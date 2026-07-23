@@ -585,3 +585,67 @@ def test_export_download_honors_filter(client, db) -> None:
 
     resp = client.get(f"/export?scan_id={scan}&confidence=High")
     assert "high.com" in resp.text and "low.com" not in resp.text
+
+
+# --- Scan history section (FR-016) ------------------------------------------
+
+
+def _hist_scan(db, website_id, name, *, prospect=None, classification=None, platforms=()):
+    scan = ScanSessionRepository(db).create(scan_name=name, total_domains=1)
+    ScanResultRepository(db).create(
+        website_id=website_id,
+        scan_id=scan.id,
+        ads_detected=bool(platforms),
+        prospect_score=prospect,
+        classification=classification,
+    )
+    for p in platforms:
+        DetectionRepository(db).create(
+            website_id=website_id, scan_id=scan.id, platform=p, evidence="[]", confidence=90
+        )
+    return scan.id
+
+
+def test_domain_detail_shows_history_with_changes(client, db) -> None:
+    w = WebsiteRepository(db).create(domain="x.com")
+    _hist_scan(
+        db, w.id, "First scan", prospect=60, classification="Warm", platforms=("Google Ads",)
+    )
+    _hist_scan(
+        db,
+        w.id,
+        "Second scan",
+        prospect=90,
+        classification="Hot",
+        platforms=("Google Ads", "Meta Pixel"),
+    )
+
+    html = client.get(f"/websites/{w.id}").text
+    assert "Scan history" in html
+    assert "First scan" in html and "Second scan" in html
+    assert "Meta Pixel" in html  # added-platform change shown
+    assert "Warm" in html and "Hot" in html  # classification change
+
+
+def test_domain_detail_no_history_message(client, db) -> None:
+    w = WebsiteRepository(db).create(domain="fresh.com")
+    html = client.get(f"/websites/{w.id}").text
+    assert "Scan history" in html
+    assert "No previous scans" in html
+
+
+def test_history_scan_name_is_escaped(client, db) -> None:
+    """XSS safety: a scan name containing markup renders escaped."""
+    w = WebsiteRepository(db).create(domain="x.com")
+    _hist_scan(
+        db,
+        w.id,
+        "<script>alert(1)</script>",
+        prospect=60,
+        classification="Warm",
+        platforms=("Google Ads",),
+    )
+
+    html = client.get(f"/websites/{w.id}").text
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" in html

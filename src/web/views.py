@@ -38,6 +38,7 @@ from src.database.repository import (
 from src.services.dashboard import DashboardService
 from src.services.export import ExportService
 from src.services.result_query import ResultFilter, ResultQueryService
+from src.services.scan_history import ScanHistoryService
 from src.services.website_detail import assemble_website_detail
 
 router = APIRouter(tags=["web"])
@@ -437,10 +438,12 @@ def export_download(
 
 @router.get("/websites/{website_id}", response_class=HTMLResponse)
 def website_detail_page(request: Request, website_id: int) -> HTMLResponse:
-    detail = assemble_website_detail(_db(request), website_id)
+    db = _db(request)
+    detail = assemble_website_detail(db, website_id)
     if detail is None:
         return _render(request, "not_found.html", status_code=404, thing="Website")
-    return _render(request, "domain_detail.html", active="", detail=detail)
+    history = ScanHistoryService(db).timeline(website_id)
+    return _render(request, "domain_detail.html", active="", detail=detail, history=history)
 
 
 # --- Star toggle fragment ---------------------------------------------------

@@ -415,3 +415,55 @@ def test_export_history_endpoint(client, db) -> None:
     assert len(data) == 1
     assert data[0]["export_type"] == "csv"
     assert data[0]["record_count"] == 1
+
+
+# --- Scan history (FR-016) --------------------------------------------------
+
+
+def _history_scan(db, website_id, name, *, prospect=None, classification=None, platforms=()):
+    scan = ScanSessionRepository(db).create(scan_name=name, total_domains=1)
+    ScanResultRepository(db).create(
+        website_id=website_id,
+        scan_id=scan.id,
+        ads_detected=bool(platforms),
+        prospect_score=prospect,
+        classification=classification,
+    )
+    for p in platforms:
+        DetectionRepository(db).create(
+            website_id=website_id, scan_id=scan.id, platform=p, evidence="[]", confidence=90
+        )
+    return scan.id
+
+
+def test_history_endpoint_envelope_and_order(client, db) -> None:
+    w = WebsiteRepository(db).create(domain="x.com")
+    _history_scan(db, w.id, "First", prospect=60, classification="Warm", platforms=("Google Ads",))
+    _history_scan(
+        db,
+        w.id,
+        "Second",
+        prospect=90,
+        classification="Hot",
+        platforms=("Google Ads", "Meta Pixel"),
+    )
+
+    resp = client.get(f"/api/websites/{w.id}/history")
+    assert resp.status_code == 200
+    data = assert_success(resp.json())
+    assert data["domain"] == "x.com"
+    assert [e["scan_name"] for e in data["entries"]] == ["Second", "First"]
+    # Newest entry reports the added platform vs the prior scan.
+    assert data["entries"][0]["change"]["added_platforms"] == ["Meta Pixel"]
+
+
+def test_history_no_scans(client, db) -> None:
+    w = WebsiteRepository(db).create(domain="never.com")
+    data = assert_success(client.get(f"/api/websites/{w.id}/history").json())
+    assert data["entries"] == []
+
+
+def test_history_unknown_website_404(client) -> None:
+    resp = client.get("/api/websites/9999/history")
+    assert resp.status_code == 404
+    assert_error(resp.json())

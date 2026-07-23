@@ -1,0 +1,43 @@
+{# Scan history timeline (FR-016). Display-only; scan names are autoescaped. #}
+{% from "components/macros.html" import classification_badge, confidence_badge, platform_badges %}
+<div class="panel">
+  <h2>Scan history</h2>
+  {% if history and history.entries %}
+    <table>
+      <thead>
+        <tr><th>Scan</th><th>Status</th><th>Platforms</th><th>Confidence</th>
+            <th>Prospect</th><th>Changes</th></tr>
+      </thead>
+      <tbody>
+        {% for e in history.entries %}
+          <tr>
+            <td>{{ e.scan_name }}<br><span class="muted" style="font-size:.8rem;">{{ e.scan_date }}</span></td>
+            <td>{{ e.scan_status }}</td>
+            <td>{{ platform_badges(e.platforms) }}</td>
+            <td>{{ confidence_badge(e.confidence_level) }}</td>
+            <td>
+              {% if e.prospect_score is not none %}
+                {{ e.prospect_score }} {{ classification_badge(e.classification) }}
+              {% else %}<span class="muted">—</span>{% endif %}
+            </td>
+            <td>
+              {% if e.change is none %}
+                <span class="muted">First scan</span>
+              {% else %}
+                {% set c = e.change %}
+                {% set any = false %}
+                {% if c.added_platforms %}<div>➕ {{ c.added_platforms | join(', ') }}</div>{% set any = true %}{% endif %}
+                {% if c.removed_platforms %}<div>➖ {{ c.removed_platforms | join(', ') }}</div>{% set any = true %}{% endif %}
+                {% if c.classification_changed %}<div>{{ c.previous_classification or '—' }} → {{ e.classification or '—' }}</div>{% set any = true %}{% endif %}
+                {% if c.prospect_delta is not none and c.prospect_delta != 0 %}<div>Score {{ '+' if c.prospect_delta > 0 }}{{ c.prospect_delta }}</div>{% set any = true %}{% endif %}
+                {% if not any %}<span class="muted">No change</span>{% endif %}
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No previous scans for this domain yet.</p>
+  {% endif %}
+</div>
