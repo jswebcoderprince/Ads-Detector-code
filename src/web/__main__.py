@@ -21,7 +21,17 @@ seed_default_tags(app.state.db)
 
 
 def main() -> None:
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
+    # Server binding and log level come from Config (Phase 6 F1), read from the
+    # same config the app was built with (on app.state), so a container can bind
+    # 0.0.0.0 via APP_HOST without a code change. Defaults keep the previous
+    # local behavior (127.0.0.1:8000, warning).
+    config = app.state.config
+    uvicorn.run(
+        app,
+        host=config.app_host,
+        port=config.app_port,
+        log_level=config.app_log_level.lower(),
+    )
 
 
 if __name__ == "__main__":

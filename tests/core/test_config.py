@@ -70,3 +70,52 @@ def test_http_fallback_defaults_true_when_absent(tmp_path: Path) -> None:
 def test_http_fallback_parses_string_forms(tmp_path: Path, value: str, expected: bool) -> None:
     config = load(tmp_path, extra=f"SCANNER_ALLOW_HTTP_FALLBACK: {value}")
     assert config.scanner_allow_http_fallback is expected
+
+
+# --- Server runtime config (Phase 6 F1) -------------------------------------
+
+
+def test_app_host_port_default_local(tmp_path: Path) -> None:
+    # Keys absent -> local-first defaults (unchanged behavior).
+    config = load(tmp_path)
+    assert config.app_host == "127.0.0.1"
+    assert config.app_port == 8000
+
+
+def test_app_host_from_yaml(tmp_path: Path) -> None:
+    config = load(tmp_path, extra="APP_HOST: 0.0.0.0")
+    assert config.app_host == "0.0.0.0"
+
+
+def test_app_port_from_yaml(tmp_path: Path) -> None:
+    config = load(tmp_path, extra="APP_PORT: 9000")
+    assert config.app_port == 9000
+
+
+def test_app_host_env_overrides_yaml(tmp_path: Path, monkeypatch) -> None:
+    # env > yaml precedence, same as every other key.
+    monkeypatch.setenv("APP_HOST", "10.0.0.5")
+    config = load(tmp_path, extra="APP_HOST: 0.0.0.0")
+    assert config.app_host == "10.0.0.5"
+
+
+def test_app_port_env_overrides_yaml(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("APP_PORT", "9999")
+    config = load(tmp_path, extra="APP_PORT: 8000")
+    assert config.app_port == 9999
+
+
+def test_app_log_level_loaded_and_uppercased(tmp_path: Path) -> None:
+    config = load(tmp_path, extra="APP_LOG_LEVEL: warning")
+    assert config.app_log_level == "WARNING"
+
+
+@pytest.mark.parametrize("bad", ["70000", "0", "-1"])
+def test_app_port_out_of_range_rejected(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(ConfigError, match="APP_PORT"):
+        load(tmp_path, extra=f"APP_PORT: {bad}")
+
+
+def test_app_port_non_integer_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="APP_PORT"):
+        load(tmp_path, extra="APP_PORT: not-a-number")

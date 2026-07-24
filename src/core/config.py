@@ -33,6 +33,12 @@ class Config:
     app_env: str
     app_log_level: str
 
+    # Server runtime binding (Phase 6 F1). Optional, with local-first defaults
+    # (127.0.0.1:8000) so existing local behavior is unchanged; a container
+    # sets APP_HOST=0.0.0.0 to publish the port.
+    app_host: str
+    app_port: int
+
     database_path: str
     database_backup_dir: str
 
@@ -65,6 +71,8 @@ class Config:
         return {
             "app_env": self.app_env,
             "app_log_level": self.app_log_level,
+            "app_host": self.app_host,
+            "app_port": self.app_port,
             "database_path": self.database_path,
             "scanner_max_concurrent_scans": self.scanner_max_concurrent_scans,
             "scanner_timeout_seconds": self.scanner_timeout_seconds,
@@ -92,6 +100,17 @@ _REQUIRED_KEYS = (
     "EXPORT_MAX_ROWS",
     "EXPORT_OUTPUT_DIR",
 )
+
+# Optional keys (Phase 6 F1): read from .env / environment if present, but not
+# required -- they fall back to safe local-first defaults, so existing configs
+# and tests that omit them are unaffected.
+_OPTIONAL_KEYS = (
+    "APP_HOST",
+    "APP_PORT",
+)
+
+_DEFAULT_APP_HOST = "127.0.0.1"
+_DEFAULT_APP_PORT = 8000
 
 _INT_KEYS = (
     "SCANNER_MAX_CONCURRENT_SCANS",
@@ -160,7 +179,7 @@ def load_config(
     merged: dict[str, Any] = {}
     merged.update(_load_default_yaml(Path(default_path)))
     dotenv_layer = _load_dotenv(Path(env_path))
-    env_layer = _load_environment_variables(_REQUIRED_KEYS)
+    env_layer = _load_environment_variables(_REQUIRED_KEYS + _OPTIONAL_KEYS)
     merged.update(dotenv_layer)
     merged.update(env_layer)
 
@@ -196,9 +215,22 @@ def load_config(
             f"DETECTION_CONFIDENCE_HIGH_THRESHOLD <= 100; got medium={medium}, high={high}"
         )
 
+    # Optional server-runtime keys with local-first defaults (Phase 6 F1).
+    app_host = str(merged.get("APP_HOST") or _DEFAULT_APP_HOST)
+    app_port_raw = merged.get("APP_PORT")
+    app_port = (
+        _coerce_int("APP_PORT", app_port_raw)
+        if app_port_raw not in (None, "")
+        else _DEFAULT_APP_PORT
+    )
+    if not 1 <= app_port <= 65535:
+        raise ConfigError(f"APP_PORT must be between 1 and 65535; got {app_port}")
+
     return Config(
         app_env=str(merged["APP_ENV"]),
         app_log_level=str(merged["APP_LOG_LEVEL"]).upper(),
+        app_host=app_host,
+        app_port=app_port,
         database_path=str(merged["DATABASE_PATH"]),
         database_backup_dir=str(merged["DATABASE_BACKUP_DIR"]),
         scanner_max_concurrent_scans=merged["SCANNER_MAX_CONCURRENT_SCANS"],

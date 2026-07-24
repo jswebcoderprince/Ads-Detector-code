@@ -1,0 +1,18 @@
+# Build-context exclusions (Phase 6 F3). Keep the image small and never bake in
+# local state, secrets, or tests.
+.git
+.gitignore
+data/
+tests/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.env
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+docs/
+*.md

@@ -5,6 +5,11 @@
 APP_ENV: development
 APP_LOG_LEVEL: INFO
 
+# Server runtime binding (Phase 6). Local-first defaults: bind loopback only.
+# In a container, set APP_HOST=0.0.0.0 to publish the port.
+APP_HOST: 127.0.0.1
+APP_PORT: 8000
+
 DATABASE_PATH: data/ads_detector.db
 DATABASE_BACKUP_DIR: data/backups
 

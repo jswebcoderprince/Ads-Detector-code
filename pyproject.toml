@@ -1,6 +1,6 @@
 [project]
 name = "ads-detector"
-version = "0.1.0"
+version = "0.5.0"
 description = "Website intelligence platform for detecting advertising, tracking, and analytics technologies."
 requires-python = ">=3.11"
 dependencies = [

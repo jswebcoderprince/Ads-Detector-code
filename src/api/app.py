@@ -15,6 +15,7 @@ listed as a future enhancement in API_SPECIFICATION.md §16, not this phase.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -29,6 +30,7 @@ from src.api.routers import (
     export,
     notes,
     notifications,
+    ops,
     results,
     scans,
     settings,
@@ -40,6 +42,7 @@ from src.core.config import Config, load_config
 from src.database.connection import Database
 from src.database.repository import RepositoryError
 from src.utils.logger import get_logger
+from src.version import __version__
 
 logger = get_logger("api")
 
@@ -132,6 +135,34 @@ def _install_security(app: FastAPI) -> None:
         return response
 
 
+def _install_request_logging(app: FastAPI) -> None:
+    """Emit one structured log line per request (Phase 6 F5).
+
+    Logs only non-sensitive request metadata -- method, URL *path* (never the
+    query string, which can carry search terms), status code, and duration.
+    Request bodies, headers, and database contents are never logged. Output
+    goes to the existing stdout JSON logger.
+    """
+
+    @app.middleware("http")
+    async def _log_request(request: Request, call_next):
+        start = time.perf_counter()
+        response = await call_next(request)
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        logger.info(
+            "request",
+            extra={
+                "context": {
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": response.status_code,
+                    "duration_ms": duration_ms,
+                }
+            },
+        )
+        return response
+
+
 def _default_launcher(db: Database, config: Config) -> ScanLauncher:
     """Build the real threaded launcher, deferring heavy imports until used."""
     from src.scanner.queue_runner import build_runner
@@ -179,7 +210,7 @@ def create_app(
 
     app = FastAPI(
         title="Ads Detector API",
-        version="0.3.0",
+        version=__version__,
         default_response_class=HTMLSafeJSONResponse,
     )
     app.state.db = db
@@ -187,6 +218,7 @@ def create_app(
     app.state.scan_launcher = scan_launcher
 
     _install_security(app)
+    _install_request_logging(app)
 
     for module in (
         dashboard,
@@ -199,6 +231,7 @@ def create_app(
         settings,
         backup,
         notifications,
+        ops,
     ):
         app.include_router(module.router)
 
